@@ -16,6 +16,7 @@ The same skills matter in production. A system that starts as a single process e
 
 - [Interview Framework](./interview-framework/), the 4-step approach: requirements, estimation, high-level design, deep dives, with time allocations and what interviewers score
 - [Back-of-Envelope Estimation](./estimation/), latency table, storage units, QPS and bandwidth formulas, fully worked examples for Twitter, YouTube, and WhatsApp
+- [How to estimate capacity for a latency target](./estimation/capacity-and-latency/), a worked lookup example and a worksheet for sizing your own service
 
 ## Core building blocks
 
