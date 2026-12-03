@@ -278,7 +278,7 @@ If each message is delivered to 1.5 recipients on average:
 
 ## Related topics
 
-- [How to estimate capacity for a latency target](./capacity-and-latency/), a worked lookup example and a worksheet for sizing your own service
+- [How to estimate capacity for a latency target](../../../posts/2026-12-03-capacity-and-latency/), a worked lookup example and a worksheet for sizing your own service
 - [Interview Framework](../interview-framework/), how estimation fits into the 4-step interview approach
 - [Scalability](../scalability/), what the numbers tell you about scaling strategy
 - [Databases at Scale](../databases/), how storage estimates drive sharding decisions
