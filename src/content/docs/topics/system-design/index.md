@@ -32,7 +32,7 @@ The same skills matter in production. A system that starts as a single process e
 
 ## Case studies
 
-End-to-end walkthroughs of sixteen canonical interview problems, each with clarifying questions, estimation, Mermaid high-level design, deep dives, failure modes, and key takeaways.
+These walkthroughs connect workload estimates and design choices to the failures each system needs to handle.
 
 **Standalone walkthroughs:**
 
@@ -46,7 +46,7 @@ End-to-end walkthroughs of sixteen canonical interview problems, each with clari
 - [Notification System](./case-studies/notification-system/), multi-channel delivery, priority queues, deduplication, per-user rate limiting
 - [Ride Sharing](./case-studies/ride-sharing/), geospatial indexing at scale, matching, real-time tracking, surge pricing
 
-**Progressive ten-part series** (each entry reuses and names the patterns from every prior entry):
+**Progressive series of eleven systems**
 
 - [Bitly](./case-studies/bitly/), Snowflake ID generation, Redis redirect cache, Kafka analytics pipeline
 - [Dropbox](./case-studies/dropbox/), block deduplication, delta sync, metadata vs block storage

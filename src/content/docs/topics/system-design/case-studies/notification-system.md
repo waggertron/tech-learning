@@ -8,7 +8,7 @@ created: 2026-05-06
 updated: 2026-05-06
 ---
 
-A notification system is a classic fan-out problem: one event triggers one or many notifications to one or many users across one or many channels. It appears as a standalone interview question and as a component in nearly every other [system design](../) (social feed, ride sharing, e-commerce). The interesting design decisions are around priority (OTPs must arrive in seconds, marketing emails can wait hours), channel selection (which channel to use for which user under which circumstances), and correctness (a duplicated OTP is a security problem, while a duplicated marketing email is just annoying).
+A notification system is a classic fan-out problem: one event triggers one or many notifications to one or many users across one or many channels. It appears as a standalone interview question and as a component in nearly every other [system design](../) (social feed, ride sharing, e-commerce). The interesting design decisions are around priority (OTPs must arrive in seconds, marketing emails can wait hours), channel selection (which channel to use for which user under which circumstances), and correctness (duplicate OTP messages can confuse the recipient, while a duplicated marketing email is just annoying).
 
 ## Clarifying questions
 
@@ -17,14 +17,14 @@ A notification system is a classic fan-out problem: one event triggers one or ma
 - **Priority**: must all notifications arrive with the same urgency?
 - **User preferences**: can users opt out per channel per event type?
 - **Volume**: how many notifications per day?
-- **Deduplication**: what is the cost of a duplicate notification? (OTP duplicate = security risk; marketing duplicate = annoyance)
+- How would a duplicate affect the recipient? Two payment confirmations can look like two charges.
 
 What the answers reveal:
 - SMS is expensive ($0.01-0.10 per message) -- must be reserved for critical events
 - Transactional vs marketing events need separate queues with different SLAs
 - User preference lookups are on the hot path -- must be cached aggressively
 
-For this walkthrough: push (iOS + Android), email, SMS for critical events only; transactional and marketing notifications; user opt-out preferences; 1B notifications/day total.
+The service handles one billion notifications per day across push, email, and SMS. It checks opt-out preferences for transactional and marketing messages and reserves SMS for critical events.
 
 ## Estimation
 
@@ -174,37 +174,28 @@ def select_channel(channels: list[str], event_type: str, priority: str) -> list[
 
 The notification pipeline has retries at every layer. An event can be published to Kafka multiple times (producer retry), a consumer can process the same message twice (partition rebalance before commit), and the delivery provider can accept the same request twice (network retry).
 
-**Idempotency key approach**:
+Give each event, recipient, and channel a stable delivery key. Store a pending delivery before sending. The following worker assumes the provider accepts an idempotency key and remembers it for the entire retry window.
 
 ```python
-def send_notification(idempotency_key: str, user_id: int, channel: str, content: dict) -> bool:
-    # Check if already sent
-    dedup_key = f"notif:sent:{idempotency_key}:{user_id}:{channel}"
-    already_sent = r.set(dedup_key, 1, nx=True, ex=86400)  # NX = only set if not exists
-    if not already_sent:
-        return False  # duplicate, skip
+def deliver(job):
+    key = (job.event_id, job.user_id, job.channel)
+    delivery = notification_log.get_or_create_pending(key)
+    if delivery.status == "accepted":
+        return
 
-    # Send to provider
-    success = delivery_provider[channel].send(user_id, content)
-
-    # Log result
-    notification_log.insert({
-        "idempotency_key": idempotency_key,
-        "user_id": user_id,
-        "channel": channel,
-        "status": "sent" if success else "failed",
-        "sent_at": now(),
-    })
-    return success
+    receipt = delivery_provider[job.channel].send(
+        job.user_id, job.content, idempotency_key=delivery.id
+    )
+    notification_log.mark_accepted(key, receipt.id)
 ```
 
-The Redis `SET NX` (set if not exists) is atomic -- only one process can acquire the dedup key. TTL of 24 hours means the key expires and the dedup window is bounded.
+The log enforces uniqueness on the three-part key. Concurrent workers get the same delivery ID. A timeout leaves the delivery pending. On retry, the provider uses that ID to return its original receipt or accept the first successful attempt. The worker acknowledges the queue message only after recording acceptance. If the provider lacks this contract, reconcile uncertain outcomes using a provider receipt where available. Otherwise retrying can produce a duplicate.
 
 **Cost of a duplicate by event type:**
 
 | Event type | Duplicate cost | Strategy |
 | --- | --- | --- |
-| OTP | Security risk (replay attack) | 1-hour dedup window; expire OTP after first use |
+| OTP | Confusion over which code is current | Deduplicate sends for one hour and expire the OTP after use |
 | Payment confirmation | User confusion | 24-hour dedup window |
 | Marketing | Minor annoyance | 7-day dedup window to avoid re-sending campaigns |
 
@@ -253,17 +244,17 @@ Stale tokens accumulate silently otherwise. A notification system that never cle
 
 **FCM / APNs unreachable**: push delivery fails. Retry with exponential backoff (1s, 2s, 4s, max 3 retries). After max retries, log as failed and optionally fall back to email for critical events.
 
-**Email ESP rate limit**: if a single SendGrid API key is rate-limited, requests fail. Mitigate with multiple API keys and key rotation. Monitor delivery rate per key and rotate to a fresh key when rate-limited.
+**Email ESP rate limit**: if a single SendGrid API key is rate-limited, requests fail. Honor the provider’s retry interval and pace queued sends within the account quota.
 
 **Kafka consumer lag**: if marketing workers fall behind (e.g. a large marketing campaign queues 100M notifications), the marketing Kafka topic grows. Standard and critical workers are on separate topics and are unaffected. Alert when marketing consumer lag exceeds 4 hours (the SLA).
 
-**Notification log unavailable**: cannot write to the notification history store. Deduplication still works via Redis. Skip the log write and retry later (or use Kafka as a WAL for the log). Users may not see their notification history in-app until the log recovers.
+**Notification log unavailable**: Leave the message queued and retry when the log recovers. An acceptance that was lost locally can then be reconciled with the provider using the original delivery key.
 
 ## Key takeaways
 
 **Separate queues per priority level are the most important design decision.** A single notification queue where marketing campaigns share capacity with OTPs is a reliability time bomb. Separate Kafka topics with dedicated consumer groups per priority tier is the production-grade answer.
 
-**Deduplication is non-negotiable for critical events.** A user receiving a duplicate OTP can attempt a replay attack. A user receiving a duplicate payment confirmation calls your support line. The Redis NX + idempotency key pattern is simple, atomic, and effective.
+**Track provider acceptance separately from user delivery.** An accepted request can still bounce or reach an expired device token. Use provider callbacks to update the delivery outcome.
 
 **User preferences on the hot path must be cached.** Checking three preference rows from a relational DB on every notification send at 8,100 QPS will saturate the DB. Cache preferences in Redis with a 5-minute TTL. Preference staleness of 5 minutes is acceptable -- a user who opts out does not need instant effect.
 
@@ -282,5 +273,5 @@ Stale tokens accumulate silently otherwise. A notification system that never cle
 - [Interview Framework](../../interview-framework/), the 4-step approach used in this walkthrough
 - [Message Queues](../../message-queues/), Kafka as the backbone of the notification pipeline
 - [Rate Limiting](../../rate-limiting/), per-user rate limiting patterns
-- [Caching](../../caching/), Redis for preference caching and deduplication
+- [Caching](../../caching/), Redis for preference caching
 - [Chat System](../chat-system/), the push notification path used for offline message delivery

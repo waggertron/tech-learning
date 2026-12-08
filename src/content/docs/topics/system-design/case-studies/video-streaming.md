@@ -37,10 +37,10 @@ Upload bandwidth:
 
 Transcoding output per uploaded hour:
   Source (1080p): 2 GB
-  Transcoded: 720p (1 GB) + 480p (0.5 GB) + 360p (0.25 GB) + audio (0.1 GB) = ~3.85 GB
-  Total per uploaded hour: ~6 GB
-  Daily: 500 * 60 * 6 GB = 180,000 GB/day = 180 TB/day
-  Annual: 180 TB * 365 = 65.7 PB/year
+  Transcoded: 720p (1 GB) + 480p (0.5 GB) + 360p (0.25 GB) + audio (0.1 GB) = 1.85 GB
+  Source plus outputs per uploaded hour: 3.85 GB
+  Daily: 500 hours/min * 60 min/hour * 24 hours/day * 3.85 GB/hour uploaded = 2.772 PB/day
+  Annual: 2.772 PB/day * 365 days = 1,011.78 PB/year before replication
 
 Playback bandwidth:
   1B hours watched/day = 11,574 hours/sec
@@ -189,7 +189,7 @@ Key architecture decisions:
 
 **GPU-accelerated encoding**: NVENC (NVIDIA) and VCN (AMD) accelerate H.264/H.265 encoding 5-10x versus CPU. Required at YouTube scale.
 
-**Kafka for job coordination**: each transcoding job is a Kafka message. Workers consume from the topic; failure means the message is re-consumed after the lease expires. DLQ (dead letter queue) captures repeatedly failing jobs.
+**Kafka for job coordination**: each transcoding job is a Kafka message. Workers commit offsets after saving the output. If a worker fails before committing, its replacement can replay the job. DLQ (dead letter queue) captures repeatedly failing jobs.
 
 ## Deep dive: adaptive bitrate streaming (HLS)
 
@@ -231,7 +231,7 @@ The player measures download speed for each segment and adjusts the rendition se
 
 Serving 166 Tbps requires a CDN or a CDN-scale infrastructure.
 
-**Multi-CDN**: use multiple CDN providers (Cloudflare, Fastly, Akamai, CloudFront). Route traffic based on geographic performance and CDN health. If one CDN has an outage, traffic fails over automatically. The CDN selection layer runs as a DNS-based routing layer (returns different CDN hostnames per region) or a client-side selection (try primary CDN; if slow, switch to secondary).
+**Multi-CDN**: use multiple CDN providers (Cloudflare, Fastly, Akamai, CloudFront). Route traffic based on geographic performance and CDN health. If one CDN has an outage, traffic fails over automatically. The CDN selection layer runs as a DNS-based routing layer (returns different CDN hostnames per region) or a client-side selection (switch to a secondary CDN when the primary stalls).
 
 **CDN pre-warming**: when a video is likely to get high traffic (a new release, a scheduled event), push the segments to CDN edge nodes before the traffic arrives. This prevents the first wave of viewers from causing cache misses that flood the origin.
 

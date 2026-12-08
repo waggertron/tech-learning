@@ -17,7 +17,7 @@ An existing [Chat System case study](../chat-system/) covers this design in full
 ### Introduced here
 
 - **WebSocket connection fleet with Redis routing table:** `user_id -> gateway_server_id` in Redis. On message delivery, look up the recipient's current gateway server, then route to it. 2 billion connections at 1M per server = 2,000 gateway servers.
-- **Message ordering via per-conversation sequence numbers:** timestamps are unreliable across devices (clocks drift, messages arrive out of order). Each conversation has a monotonically increasing sequence number; messages are ordered by sequence, not by received timestamp.
+- **Message ordering via per-conversation sequence numbers:** timestamps are unreliable across devices (clocks drift, messages arrive out of order). Each conversation has a monotonically increasing sequence number that determines message order across devices.
 - **Exactly-once delivery via idempotency:** the client generates a `client_msg_id` (UUID). The server deduplicates on this key before processing. Retries return the same message record without re-delivery.
 - **Online presence:** `user_id -> {status, last_seen}` in Redis with TTL. Presence is eventually consistent by design: a user who loses connectivity may appear online for up to 30 seconds.
 
@@ -25,7 +25,7 @@ An existing [Chat System case study](../chat-system/) covers this design in full
 
 - **Kafka ([Bitly](../bitly/)):** messages that cannot be delivered immediately (recipient offline) are queued in Kafka for later delivery.
 - **Redis ([Bitly](../bitly/)):** connection routing table uses the same Redis cluster pattern introduced for URL caching.
-- **ID generation ([Bitly](../bitly/)):** message IDs use Snowflake-style generation; per-conversation sequence numbers use a Redis counter.
+- **ID generation ([Bitly](../bitly/)):** message IDs use Snowflake-style generation. A Redis counter assigns sequence numbers within each conversation.
 
 ## Clarifying questions
 
@@ -41,7 +41,7 @@ Ask these before drawing anything:
 
 What the answers reveal:
 
-- Media support adds a separate upload/CDN path; messages become metadata pointers to S3
+- Media support adds a separate upload and CDN delivery path. Messages refer to media objects in S3.
 - Large group chats (1,000+ members) change the fanout model (similar to celebrity problem in News Feed)
 - Multi-device means delivery is to a set of connections, not a single connection
 - E2EE means the server cannot read, search, or moderate message content
@@ -81,7 +81,7 @@ Connection routing table:
   Fits comfortably in a single Redis Cluster
 ```
 
-**Capacity driver**: 463K write QPS for message delivery is the primary scaling constraint. The connection routing table (24 GB Redis) is small and fast. Media storage (1.1 PB/day) requires S3 and a CDN; text message retention (240 TB/30 days) is the buffer sizing concern.
+**Capacity driver**: 463K write QPS for message delivery is the primary scaling constraint. The connection routing table (24 GB Redis) is small and fast. Media storage (1.1 PB/day) requires S3 and a CDN. Text message retention requires 240 TB for 30 days.
 
 ## High-level design
 
@@ -450,7 +450,8 @@ def handle_read_receipt(user_id: str, device_id: str, message_id: str):
     seq_num = get_sequence_number(message_id)
 
     # update read position for this user in this conversation
-    r.set(f"read_pos:{conversation_id}:{user_id}", seq_num)
+    if not r.zadd(f"read_pos:{conversation_id}", {user_id: seq_num}, gt=True, ch=True):
+        return
 
     # notify all other devices belonging to this user
     other_devices = [d for d in get_active_devices(user_id) if d != device_id]
@@ -474,7 +475,10 @@ async function handleReadReceipt(userId: string, deviceId: string, messageId: st
   const conversationId = await getConversationForMessage(messageId);
   const seqNum = await getSequenceNumber(messageId);
 
-  await r.set(`read_pos:${conversationId}:${userId}`, seqNum);
+  const changed = await r.zAdd(
+    `read_pos:${conversationId}`, { score: seqNum, value: userId }, { GT: true, CH: true },
+  );
+  if (!changed) return;
 
   const allDevices = await getActiveDevices(userId);
   const otherDevices = allDevices.filter(d => d !== deviceId);
@@ -506,8 +510,12 @@ func handleReadReceipt(ctx context.Context, userID, deviceID, messageID string) 
 		return err
 	}
 
-	readPosKey := fmt.Sprintf("read_pos:%s:%s", conversationID, userID)
-	if err := rdb.Set(ctx, readPosKey, seqNum, 0).Err(); err != nil {
+	readPosKey := fmt.Sprintf("read_pos:%s", conversationID)
+	changed, err := rdb.ZAddArgs(ctx, readPosKey, redis.ZAddArgs{
+		GT: true, Ch: true,
+		Members: []redis.Z{{Score: float64(seqNum), Member: userID}},
+	}).Result()
+	if err != nil || changed == 0 {
 		return err
 	}
 
@@ -526,7 +534,7 @@ func handleReadReceipt(ctx context.Context, userID, deviceID, messageID string) 
 }
 ```
 
-The read position (`read_pos:{conversation_id}:{user_id}`) is a single integer in Redis: the highest sequence number the user has read. Any device can compute "unread count" as `max_seq - read_pos`. When the user reads on one device, the sync event propagates to all others within milliseconds.
+Each member of the conversation’s Redis sorted set is a user. Its score is the highest sequence number that user has read. Redis inserts the initial score and atomically accepts later increases with `ZADD GT`. The `CH` option reports whether the score changed. Devices apply each sync event by taking the larger of the received and local positions, since events can arrive out of order. Integer scores remain exact through 2^53.
 
 ## Deep dive: end-to-end encryption implications
 
@@ -700,13 +708,13 @@ func encryptForGroup(plaintext []byte, groupSessionKey []byte) ([]byte, error) {
 
 **Gateway server crash**: all connections on that server disconnect. Clients detect the TCP close and reconnect to a different gateway (with exponential backoff + jitter). The routing table entries expire after 5 minutes (TTL), or are explicitly cleaned up by the crashed server's health-checker. Messages delivered during the reconnect window are queued in Kafka and delivered on reconnect.
 
-**Redis routing table failure**: delivery is impossible for online users (cannot look up their gateway). Fail open to the offline queue (Kafka); deliver when Redis recovers. This is safer than guessing gateways randomly.
+**Redis routing table failure**: delivery is impossible for online users (cannot look up their gateway). Queue deliveries in Kafka until Redis recovers. This is safer than guessing gateways randomly.
 
-**Kafka consumer lag**: if the delivery service falls behind, offline users see delayed messages on reconnect. Add consumer instances; Kafka partitioning by conversation_id ensures ordering within a conversation even with multiple consumers.
+**Kafka consumer lag**: if the delivery service falls behind, offline users see delayed messages on reconnect. Add consumers up to the partition count. Key events by conversation ID to preserve their order within the partition.
 
 **Sequence number counter gap**: if the Redis counter for a conversation is lost (Redis failure without persistence), sequence numbers restart from 0. Clients detect the discontinuity and request a full re-sync from the message database. Mitigation: persist the sequence counter with Redis AOF.
 
-**Group message fanout storm**: a message in a 1,000-member group requires 1,000 delivery operations. At 463K messages/sec globally, if 1% are group messages, that is 4.63M fanout deliveries/sec. Keep group fanout on a separate worker pool from direct messages; bound group size to 1,000 to limit fanout fan-out.
+**Group message fanout storm**: a message in a 1,000-member group requires 1,000 delivery operations. At 463K messages/sec globally, if 1% are group messages, that is 4.63M fanout deliveries/sec. Keep group fanout on a separate worker pool from direct messages. A 1,000-member limit bounds the work per group message.
 
 ## Key takeaways
 

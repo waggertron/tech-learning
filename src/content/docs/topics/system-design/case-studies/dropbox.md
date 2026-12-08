@@ -14,14 +14,14 @@ Dropbox looks like a file storage problem but is really a deduplication problem.
 
 ### Introduced here
 
-- **Chunked upload with content-addressable storage:** files split into 4 MB blocks; each block's S3 key is `SHA-256(block_bytes)`. Two identical blocks, regardless of who uploaded them, occupy one slot in S3. Enables deduplication, resumable uploads, and delta sync simultaneously.
+- **Chunked upload with content-addressable storage:** files split into 4 MB blocks. Each block's S3 key is `SHA-256(block_bytes)`. Two identical blocks, regardless of who uploaded them, occupy one slot in S3. Enables deduplication, resumable uploads, and delta sync simultaneously.
 - **Delta sync:** the client maintains a local block index. On file edit, only the changed blocks are uploaded. A 100 MB file with a 4 MB edit uploads 4 MB, not 100 MB.
-- **Metadata service vs block store split:** two separate systems with separate scaling profiles. The metadata service is ACID (PostgreSQL, sharded by user_id); the block store is eventually consistent (S3). Neither is a substitute for the other.
+- **Metadata service vs block store split:** two separate systems with separate scaling profiles. PostgreSQL commits file versions in transactions. S3 stores each immutable block under its content hash.
 
 ### Carried forward from prior entries
 
 - **ID generation ([Bitly](../bitly/)):** block IDs are SHA-256 hashes (content-derived, not Snowflake), but file IDs and version IDs use Snowflake-style generation.
-- **Kafka:** upload completion events publish to Kafka; consumers notify connected devices of new versions to sync.
+- **Kafka:** upload completion events publish to Kafka. Consumers notify connected devices of new versions to sync.
 - **Redis:** upload session state (which blocks have been confirmed uploaded for an in-progress session) is tracked in Redis.
 
 ## Clarifying questions
@@ -924,11 +924,11 @@ The user sees both the current file and their conflicted copy in the folder. The
 
 **Content-addressable storage is the core insight.** Using `SHA-256(block_bytes)` as both the S3 key and the block identifier makes deduplication, integrity verification, and resumable uploads fall out naturally from a single design decision.
 
-**Separate metadata from block storage.** Metadata needs ACID guarantees (file versions must be atomic); block storage needs scale and durability (S3). Neither system is a substitute for the other. Interview answers that use a single database for both will have scaling problems they cannot explain.
+**Separate metadata from block storage.** Metadata needs ACID guarantees so readers see a complete file version. Block storage needs scale and durability (S3). Neither system is a substitute for the other. Interview answers that use a single database for both will have scaling problems they cannot explain.
 
 **Delta sync is only possible because of block chunking.** A system that stores files as single opaque blobs must re-upload the entire file on any change. Block chunking makes the diff explicit: the client uploads only the blocks whose hashes changed.
 
-**The metadata service is the consistency boundary.** Even though blocks live in eventually-consistent S3, a user never sees a partial file version because the metadata service atomically commits the complete block_hashes array. Read the metadata first, then fetch the blocks.
+**The metadata service is the consistency boundary.** After all blocks have been stored in S3, the metadata service commits the complete list of hashes in one transaction. Readers can then retrieve every block named by the published version. Read the metadata first, then fetch the blocks.
 
 **Conflict resolution should match user expectations, not theoretical elegance.** Operational transforms are correct but complex. Last-write-wins with a conflicted copy is simple, auditable, and keeps the user in control of the final state.
 

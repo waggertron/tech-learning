@@ -1,6 +1,6 @@
 ---
 title: System Design Case Studies
-description: "End-to-end walkthroughs of seventeen canonical system design interview problems: URL shortener, social feed, video streaming, chat, notifications, ride sharing, plus an eleven-part progressive series from Bitly through eBay."
+description: "System design walkthroughs covering URL shortener, social feed, video streaming, chat, notifications, ride sharing, plus an eleven-part progressive series from Bitly through eBay."
 parent: system-design
 tags: [system-design, case-studies, interviews]
 status: draft
@@ -9,8 +9,6 @@ updated: 2026-11-16
 ---
 
 Each case study applies the [interview framework](../interview-framework/) to a canonical [system design](../) problem. The format is consistent: clarifying questions, estimation, high-level design with Mermaid diagrams, deep dives on the most interesting components, failure modes, and key takeaways.
-
-These problems cover the most commonly asked designs across Google, Meta, Amazon, Uber, Stripe, and other top companies. Master these and you will recognize the underlying patterns in any new problem you face.
 
 ## Standalone case studies
 
@@ -24,9 +22,9 @@ Standalone walkthroughs, each covering a distinct design space:
 - [Notification System](./notification-system/), multi-channel delivery, priority queues, deduplication, and [rate limiting](../rate-limiting/) per user
 - [Ride Sharing](./ride-sharing/), geospatial indexing, real-time location at scale, matching, and surge pricing
 
-## Progressive series: ten systems, ten layers
+## Progressive series of eleven systems
 
-This ten-part series builds up a shared vocabulary one entry at a time. Each system introduces new concepts and explicitly reuses patterns from every prior entry. Reading in order, you accumulate a mental toolkit: by entry ten, you can identify the same underlying structure (Kafka pipeline, Redis cache, consistent hashing) across wildly different products.
+Read the cases in order to see how each system uses earlier ideas. Bitly introduces an event pipeline for link analytics. Dropbox uses the same pattern to distribute file updates.
 
 | # | System | New concepts introduced | Patterns carried forward |
 | --- | --- | --- | --- |

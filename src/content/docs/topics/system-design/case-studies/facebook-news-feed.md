@@ -19,12 +19,12 @@ An existing [Social Feed case study](../social-feed/) covers this problem in dep
 - **Fan-out on write (push model):** on post creation, write the post_id into every follower's feed cache. Fast reads, expensive writes for high-follower accounts.
 - **Fan-out on read (pull model):** on feed load, query all followees' recent posts and merge. Cheap writes, expensive reads. Impractical at 100:1 read/write ratio.
 - **Celebrity problem:** fan-out on write for an account with 10 million followers means 10 million Redis writes per post. The hybrid strategy pushes for regular users and pulls for celebrities at read time.
-- **Redis sorted set as a feed:** `ZADD feed:{user_id} {timestamp} {post_id}`. O(log n) insert, O(log n + k) range read. Score is timestamp; members are post IDs. Feed retrieval is a single Redis command.
-- **ML ranking as a second pass:** the sorted set holds recency-ordered candidates; a scoring service re-ranks by engagement probability, affinity, and content quality before returning the top 20 to the client.
+- **Redis sorted set as a feed:** `ZADD feed:{user_id} {timestamp} {post_id}`. O(log n) insert, O(log n + k) range read. Score is timestamp. Members are post IDs. Feed retrieval is a single Redis command.
+- **ML ranking as a second pass:** the sorted set holds recency-ordered candidates. A scoring service re-ranks by engagement probability, affinity, and content quality before returning the top 20 to the client.
 
 ### Carried forward from prior entries
 
-- **Kafka ([Bitly](../bitly/)):** post creation events publish to Kafka; fanout workers consume and write to follower feeds.
+- **Kafka ([Bitly](../bitly/)):** post creation events publish to Kafka. Fanout workers consume and write to follower feeds.
 - **Redis ([Bitly](../bitly/)):** feed storage uses Redis sorted sets, same cluster introduced for URL caching.
 - **Distributed locking ([Ticketmaster](../ticketmaster/)):** feed mutation consistency uses locking to prevent concurrent fanout workers from corrupting the same user's feed.
 
@@ -79,7 +79,7 @@ Post content DB:
   5 years: ~182 TB
 ```
 
-**Capacity driver**: 115K read QPS dwarfs 1,157 write QPS. The system exists to serve reads. 29 TB of Redis requires a large cluster (Redis Cluster with 10+ shards). Feed storage is expensive; trimming feeds to 1,000 entries per user keeps memory bounded.
+**Capacity driver**: 115K read QPS dwarfs 1,157 write QPS. The system exists to serve reads. 29 TB of Redis requires a large cluster (Redis Cluster with 10+ shards). Feed storage is expensive. Trimming feeds to 1,000 entries per user keeps memory bounded.
 
 ## High-level design
 
@@ -414,121 +414,108 @@ func getFeedCandidates(ctx context.Context, userID string, limit int) ([]string,
 
 ## Deep dive: feed storage with Redis sorted sets
 
-A Redis sorted set maps score (timestamp) to member (post_id). ZADD is O(log n); ZREVRANGEBYSCORE is O(log n + k) where k is the number of results returned. The data structure is a perfect fit for recency-ordered feeds.
+Redis orders this feed by creation time and breaks timestamp ties by post ID in byte order. A timestamp alone loses posts when several share the last millisecond on a page. Keep both fields in the cursor.
+
+Here the feed contains at most 1,000 entries and IDs are ASCII strings. One inclusive range read returns the candidates at or before the cursor time. Filtering by the complete pair also works after the previous page's last post has been trimmed.
 
 ```python
-import time
-
-def add_to_feed(follower_id: str, post_id: str, timestamp_ms: float):
-    """Add a post to a user's feed. Trim to max length."""
+def add_to_feed(r, follower_id, post_id, timestamp_ms):
     key = f"feed:{follower_id}"
-    r.zadd(key, {post_id: timestamp_ms})
-    # keep only the 1000 most recent (highest scores)
-    r.zremrangebyrank(key, 0, -(FEED_MAX_LENGTH + 1))
+    with r.pipeline(transaction=True) as pipe:
+        pipe.zadd(key, {post_id: timestamp_ms})
+        pipe.zremrangebyrank(key, 0, -1001)
+        pipe.execute()
 
-def read_feed_page(user_id: str, cursor_score: float = None, page_size: int = 20) -> tuple[list, float]:
-    """
-    Read a page of feed entries using cursor-based pagination.
-    cursor_score is the score of the last item on the previous page.
-    """
-    key = f"feed:{user_id}"
-    max_score = cursor_score - 1 if cursor_score else '+inf'
-
-    entries = r.zrevrangebyscore(
-        key,
-        max_score,
-        '-inf',
-        start=0,
-        num=page_size,
-        withscores=True
+def read_feed_page(r, user_id, cursor=None, page_size=20):
+    if page_size <= 0:
+        raise ValueError("page_size must be positive")
+    upper_time = cursor[0] if cursor is not None else "+inf"
+    rows = r.zrevrangebyscore(
+        f"feed:{user_id}", upper_time, "-inf", withscores=True
     )
-
-    post_ids = [post_id.decode() for post_id, _ in entries]
-    next_cursor = entries[-1][1] if entries else None
-    return post_ids, next_cursor
+    ordered = [(int(timestamp), post_id.decode("ascii"))
+               for post_id, timestamp in rows]
+    remaining = [item for item in ordered if cursor is None or item < cursor]
+    page = remaining[:page_size]
+    next_cursor = page[-1] if len(remaining) > len(page) else None
+    return [post_id for _, post_id in page], next_cursor
 ```
 
 ```typescript
-async function addToFeed(followerId: string, postId: string, timestampMs: number): Promise<void> {
+type Cursor = { time: number; id: string };
+
+async function addToFeed(followerId: string, postId: string, time: number) {
   const key = `feed:${followerId}`;
-  await r.zAdd(key, [{ score: timestampMs, value: postId }]);
-  // keep only the 1000 most recent (highest scores)
-  await r.zRemRangeByRank(key, 0, -(FEED_MAX_LENGTH + 1));
+  await r.multi()
+    .zAdd(key, [{ score: time, value: postId }])
+    .zRemRangeByRank(key, 0, -1001)
+    .exec();
 }
 
-interface FeedPage {
-  postIds: string[];
-  nextCursor: number | null;
-}
-
-async function readFeedPage(
-  userId: string,
-  cursorScore: number | null = null,
-  pageSize: number = 20
-): Promise<FeedPage> {
-  const key = `feed:${userId}`;
-  const maxScore = cursorScore != null ? cursorScore - 1 : '+inf';
-
-  const entries = await r.zRangeByScoreWithScores(key, maxScore, '-inf', {
-    REV: true,
-    LIMIT: { offset: 0, count: pageSize },
-  });
-
-  const postIds = entries.map(e => e.value);
-  const nextCursor = entries.length > 0 ? entries[entries.length - 1].score : null;
-  return { postIds, nextCursor };
+async function readFeedPage(userId: string, cursor: Cursor | null, size = 20) {
+  if (!Number.isInteger(size) || size < 1) throw new Error("invalid page size");
+  const rows = await r.zRangeWithScores(
+    `feed:${userId}`, cursor?.time ?? "+inf", "-inf", { BY: "SCORE", REV: true }
+  );
+  const remaining = rows.filter(({ score, value }) =>
+    !cursor || score < cursor.time || (score === cursor.time && value < cursor.id)
+  );
+  const page = remaining.slice(0, size);
+  const last = page[page.length - 1];
+  return {
+    postIds: page.map(row => row.value),
+    nextCursor: remaining.length > size ? { time: last.score, id: last.value } : null,
+  };
 }
 ```
 
 ```go
-func addToFeed(ctx context.Context, followerID string, postID string, timestampMs float64) error {
-	key := fmt.Sprintf("feed:%s", followerID)
-	if err := rdb.ZAdd(ctx, key, redis.Z{Score: timestampMs, Member: postID}).Err(); err != nil {
-		return err
-	}
-	// keep only the 1000 most recent (highest scores)
-	return rdb.ZRemRangeByRank(ctx, key, 0, int64(-(feedMaxLength+1))).Err()
+type Cursor struct {
+    Time float64
+    ID   string
 }
 
-type FeedPage struct {
-	PostIDs    []string
-	NextCursor *float64
+func addToFeed(ctx context.Context, followerID, postID string, timestamp float64) error {
+    key := "feed:" + followerID
+    _, err := rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
+        p.ZAdd(ctx, key, redis.Z{Score: timestamp, Member: postID})
+        p.ZRemRangeByRank(ctx, key, 0, -1001)
+        return nil
+    })
+    return err
 }
 
-func readFeedPage(ctx context.Context, userID string, cursorScore *float64, pageSize int) (FeedPage, error) {
-	if pageSize == 0 {
-		pageSize = 20
-	}
-	key := fmt.Sprintf("feed:%s", userID)
-
-	maxScore := "+inf"
-	if cursorScore != nil {
-		maxScore = fmt.Sprintf("(%f", *cursorScore)
-	}
-
-	entries, err := rdb.ZRevRangeByScoreWithScores(ctx, key, &redis.ZRangeBy{
-		Max:    maxScore,
-		Min:    "-inf",
-		Offset: 0,
-		Count:  int64(pageSize),
-	}).Result()
-	if err != nil {
-		return FeedPage{}, err
-	}
-
-	postIDs := make([]string, len(entries))
-	for i, e := range entries {
-		postIDs[i] = e.Member.(string)
-	}
-
-	var nextCursor *float64
-	if len(entries) > 0 {
-		s := entries[len(entries)-1].Score
-		nextCursor = &s
-	}
-	return FeedPage{PostIDs: postIDs, NextCursor: nextCursor}, nil
+func readFeedPage(ctx context.Context, userID string, cursor *Cursor, size int) ([]string, *Cursor, error) {
+    if size < 1 {
+        return nil, nil, fmt.Errorf("invalid page size")
+    }
+    max := "+inf"
+    if cursor != nil {
+        max = strconv.FormatFloat(cursor.Time, 'f', -1, 64)
+    }
+    rows, err := rdb.ZRevRangeByScoreWithScores(ctx, "feed:"+userID,
+        &redis.ZRangeBy{Max: max, Min: "-inf"}).Result()
+    if err != nil {
+        return nil, nil, err
+    }
+    ids := []string{}
+    var last Cursor
+    for _, row := range rows {
+        id := row.Member.(string)
+        if cursor != nil && row.Score == cursor.Time && id >= cursor.ID {
+            continue
+        }
+        if len(ids) == size {
+            return ids, &last, nil
+        }
+        ids = append(ids, id)
+        last = Cursor{Time: row.Score, ID: id}
+    }
+    return ids, nil, nil
 }
 ```
+
+For posts C, B, and A at the same timestamp and a page size of two, the first page ends at B. The next page starts with A. This simple range read transfers up to 1,000 entries per request. A larger feed can index the full pair and seek directly past the cursor.
 
 The sorted set stores only post IDs, never content. At read time, post content is bulk-fetched from the post database (with read replicas) using a single multi-key lookup. This keeps Redis memory usage at 58 bytes/entry rather than 1 KB/entry, enabling 29 TB to fit in a manageable cluster.
 
@@ -708,11 +695,11 @@ The ML model in production is far more complex (hundreds of features, deep learn
 
 **Fanout worker lag**: the Kafka consumer group falls behind during a traffic spike. Users see stale feeds. Add more fanout workers (they join the consumer group and split load immediately). The lag is not dangerous (no data loss), but user experience degrades.
 
-**Redis cluster node failure**: if a node holding feed data fails, users on that shard see empty feeds. Mitigate with Redis Cluster replication (each primary has a replica); AOF persistence for durability on restart.
+**Redis cluster node failure**: if a node holding feed data fails, users on that shard see empty feeds. Give each primary a replica for failover and enable AOF persistence for restarts.
 
 **Feed cache cold start**: after a Redis cluster replacement or major failure, all 500M feeds are cache-cold. Rebuilding 29 TB of sorted sets from the database is slow (hours to days). Mitigate by keeping read replicas warm (Replica Of No One pattern) and by graceful degradation: fall back to pure pull mode while feeds are rebuilt.
 
-**Celebrity post causes read hotspot**: a celebrity with 50M followers posts once. 50M feed reads in the next minute all include a pull query for that celebrity's posts. Cache recent celebrity posts per celebrity in Redis with a 60-second TTL; celebrity reads become a single Redis lookup rather than 50M database queries.
+**Celebrity post causes read hotspot**: a celebrity with 50M followers posts once. 50M feed reads in the next minute all include a pull query for that celebrity's posts. Cache recent celebrity posts per celebrity in Redis with a 60-second TTL. Celebrity reads become a single Redis lookup rather than 50M database queries.
 
 **Privacy graph inconsistency**: a user updates their privacy settings after a post is published. Fanout has already written the post to some followers' feeds. Enforce privacy at read time (not just write time) as a second filter: if the post is no longer visible to the viewer, skip it during feed hydration.
 
@@ -722,7 +709,7 @@ The ML model in production is far more complex (hundreds of features, deep learn
 
 **Celebrity accounts break fan-out on write.** A single design that fans out to all followers fails at 10M followers per post. The hybrid strategy (push for regular users, pull for celebrities at read time) is the only way to handle both extremes without over-engineering the common case.
 
-**Sorted sets are the right data structure for time-ordered feeds.** ZADD and ZREVRANGEBYSCORE are O(log n); cursor-based pagination is trivially implementable with score as the cursor. Do not store full post content in the sorted set: store only IDs and hydrate separately.
+**Use both fields of the ordering key for pagination.** Include the timestamp and post ID in the cursor. Fetch the full posts only after selecting a page of IDs.
 
 **Ranking is a second-pass operation over candidates.** Never rank at write time (the ranker does not know who will read the feed or when). Produce candidates from the sorted set, then score and re-rank at read time with per-viewer features.
 

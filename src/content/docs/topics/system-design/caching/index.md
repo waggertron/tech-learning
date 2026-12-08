@@ -91,17 +91,16 @@ The cache itself fetches from the database on a miss. The application always tal
 
 ### Write-through
 
-Every write goes to the cache and the database simultaneously. The cache is always up to date.
+A write-through cache handles writes on behalf of the application and waits for the backing store before acknowledging success.
 
 ```
-Write "user:42 = {...}" to:
-  1. Redis (immediately)
-  2. Database (immediately)
+Application -> cache -> backing store commits
+Application <- success after cache updates the entry
 ```
 
-**Pros**: no stale reads. Cache always consistent with DB.
+**Pros**: an acknowledged write has reached the backing store and refreshed the cached entry.
 
-**Cons**: every write is slower (two writes per operation). Cache fills with data that may never be read.
+**Cons**: writers wait for the backing store. If the store commits but the cache update fails, readers can still see the old entry. Invalidate or repair it before treating the write as complete.
 
 ### Write-behind (write-back)
 
@@ -117,7 +116,7 @@ When a cache is full, something must be evicted. The policy determines what gets
 
 | Policy | Description | Best for |
 | --- | --- | --- |
-| LRU (Least Recently Used) | Evict the item not accessed for the longest time | General purpose; works well when recent access predicts future access |
+| LRU (Least Recently Used) | Evict the item not accessed for the longest time | Useful when recent access predicts future access |
 | LFU (Least Frequently Used) | Evict the item accessed the fewest times | Data with clear popularity tiers (hot/cold) |
 | FIFO | Evict the oldest-inserted item | Simple, rarely optimal |
 | TTL | Evict after a fixed time-to-live | Data with a known expiration (sessions, rate limit counters) |
@@ -191,10 +190,10 @@ def update_user(user_id: int, data: dict) -> None:
     r.delete(f"user:{user_id}")  # invalidate immediately
 ```
 
-**Write-through**: always write cache and DB together (no stale window).
+**Write-through**: route updates through the cache. A writer that bypasses it can leave an old value behind.
 
 **Cache stampede** (thundering herd): when a popular cache entry expires, many requests miss simultaneously and all hammer the database. Mitigations:
-- Use a lock: only one process fetches from DB; others wait.
+- Use a lock: one process fetches the value while the others wait.
 - Probabilistic early expiration: re-compute before TTL expires, slightly randomly.
 - Background refresh: a background job refreshes the cache before it expires.
 

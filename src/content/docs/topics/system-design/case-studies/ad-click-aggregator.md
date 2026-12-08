@@ -22,7 +22,7 @@ The ad click aggregator looks like a simple counter at first glance: a click arr
 
 ### Carried forward from prior entries
 
-- **Kafka click event stream**: same async pipeline from [URL Shortener](../url-shortener/). The Bitly analytics pipeline publishes one event per redirect; here each click is a higher-stakes event that must be counted exactly once across multiple dimensions.
+- **Kafka click event stream**: same async pipeline from [URL Shortener](../url-shortener/). The Bitly analytics pipeline publishes one event per redirect. Here each click is a higher-stakes event that must be counted exactly once across multiple dimensions.
 - **Consistent hashing for partitioning**: Kafka partitions clicks by `ad_id` so all events for a given ad flow to the same consumer partition. Same sharding concept from [URL Shortener](../url-shortener/) and [Web Crawler](../web-crawler/).
 - **Redis for real-time counts**: same write cache pattern, now used for accumulation rather than simple key-value lookup. Redis INCR is atomic and O(1).
 - **Snowflake ID generation**: click event IDs use the same distributed ID service for deduplication keys.
@@ -39,10 +39,10 @@ Ask these before drawing anything:
 
 What the answers reveal:
 - Direct billing means exactly-once semantics are required end-to-end, not just best-effort
-- Real-time queries drive the speed layer requirement; batch-only is simpler but insufficient
+- Real-time queries drive the speed layer requirement because dashboards need counts before the batch run finishes
 - Each additional aggregation dimension multiplies the write amplification factor
 - Fraud detection is a common follow-up scope expansion that adds a classification step before the counting pipeline
-- 90-day raw retention at 5B clicks/day is ~90 TB; compression brings this to ~30-45 TB
+- 90-day raw retention at 5B clicks/day is about 90 TB before compression, or roughly 30 to 45 TB under the assumed compression ratio
 
 For this walkthrough: 5B clicks/day, direct billing use, real-time queries required for past 1 hour, aggregation by time, country, and device, no fraud detection in scope, 90-day raw retention.
 
@@ -662,11 +662,11 @@ The merge is simple because the two data sources cover non-overlapping time rang
 
 ## Failure modes
 
-**Kafka consumer lag**: if the Flink job falls behind, aggregation windows are delayed. Dashboards show stale data. Monitor Kafka consumer group lag; alert at 5 minutes of lag. Scale Flink task managers horizontally: add more parallelism on the `ad_id` key space.
+**Kafka consumer lag**: if the Flink job falls behind, aggregation windows are delayed. Dashboards show stale data. Monitor Kafka consumer group lag and alert at 5 minutes of lag. Scale Flink task managers horizontally: add more parallelism on the `ad_id` key space.
 
 **Redis dedup set overflow**: if dedup TTLs are not set correctly, sets grow unbounded. The `expire` call on first insert handles this. As a safety net, monitor Redis memory usage and alert at 80% capacity.
 
-**ClickHouse write failure**: aggregated counts from the Flink job are not stored. The raw Kafka log is the source of truth; the batch recompute job re-derives all counts from raw events. ClickHouse writes are idempotent (upsert by `(ad_id, window_start, dimension)` primary key).
+**ClickHouse write failure**: aggregated counts from the Flink job are not stored. The raw Kafka log is the source of truth. The batch recompute job re-derives all counts from raw events. ClickHouse writes are idempotent (upsert by `(ad_id, window_start, dimension)` primary key).
 
 **Late-arriving events beyond watermark**: Flink discards events that arrive more than 5 minutes after their window closed. These events show up in the nightly Spark batch recompute, which reads the full raw Kafka log and produces exact counts for every completed day. The real-time counts are acknowledged as approximate in the API contract.
 
@@ -676,7 +676,7 @@ The merge is simple because the two data sources cover non-overlapping time rang
 
 **Write amplification multiplies with each aggregation dimension.** A single click at 57,870 QPS becomes 289,350 aggregation writes/sec with five dimensions. State this number early and design storage (ClickHouse, Redis) to absorb it rather than discovering it after the fact.
 
-**Lambda architecture is the correct tradeoff for billing accuracy.** Real-time approximate counts serve dashboards. Accurate batch recompute serves billing reconciliation. Do not try to make the real-time path exact; accept the tradeoff explicitly and build the batch correction path.
+**Lambda architecture is the correct tradeoff for billing accuracy.** Real-time approximate counts serve dashboards. Accurate batch recompute serves billing reconciliation. Use the reconciled batch counts to settle bills after deduplicating by event ID.
 
 **Count-Min Sketch is the right structure for per-ad approximate counts.** When memory is constrained and exact counts are not needed for every ad (billions of ads, most with zero clicks), the Count-Min Sketch provides O(1) space per query with a bounded overcount error.
 

@@ -88,8 +88,8 @@ A dedicated directory makes that search an exact primary-key read:
 
 | Table | Primary key components | Relevant attributes |
 | --- | --- | --- |
-| PhoneDirectory | Partition key: tenant ID; sort key: normalized phone | Patient ID, association version |
-| Patients | Partition key: tenant ID; sort key: patient ID | Current phone, association version, patient fields |
+| PhoneDirectory | Partition key: tenant ID, sort key: normalized phone | Patient ID, association version |
+| Patients | Partition key: tenant ID, sort key: patient ID | Current phone, association version, patient fields |
 
 This simple schema supports one active match per tenant and phone. The workload calculation assumes that case. If shared numbers are allowed, model bounded candidates or separate association items and require disambiguation before exposing patient details. The extra reads change capacity and latency estimates.
 
@@ -161,7 +161,7 @@ Choose one Region based on caller proximity. Use an HTTPS Application Load Balan
 | --- | --- |
 | Application tasks | Six ECS Fargate tasks, intended placement of two per AZ |
 | Task resources | 1 vCPU, 2 GiB RAM as a benchmark starting point |
-| Database | Directory: 1,250 RCU; patients: 3,750 RCU |
+| Database | Directory: 1,250 RCU, patients: 3,750 RCU |
 | Instrumentation | Client latency, application traces, CloudWatch metrics |
 
 AWS supports the proposed [Fargate CPU and memory combination](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-cpu-memory-error.html). Configure and verify [ECS Availability Zone balancing](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-rebalancing.html). Six desired tasks alone do not prove the intended placement or immediate recovery behavior.
@@ -354,15 +354,15 @@ The 10/50 WCU split is a separate write-peak assumption. A monthly average canno
 | ALB public IPv4 | Assume three addresses x 730 h x \$0.005/address-h | \$10.95 |
 | Internet response transfer | (3,000 - 100 shared free GB) x \$0.09/GB | \$261.00 |
 | **Core subtotal** | Compute, provisioned reads, storage, and public request path | **\$1,028.12** |
-| Private-subnet connectivity | Three NAT gateways: \$98.55; their IPv4: \$10.95; 50 GB processing: \$2.25 | \$111.75 |
+| Private-subnet connectivity | Three NAT gateways: \$98.55, their IPv4: \$10.95, 50 GB processing: \$2.25 | \$111.75 |
 | DynamoDB writes | (10 + 50) WCU x 730 h x \$0.00065/WCU-h | \$28.47 |
 | Point-in-time recovery | 100 GB x \$0.20/GB-month | \$20.00 |
 | CloudWatch logs | 30 GB ingested x \$0.50 + 30 GB billed retained storage x \$0.03 | \$15.90 |
 | Metrics and alarms | Twenty custom metrics x \$0.30 + ten standard alarm metrics x \$0.10 | \$7.00 |
 | Tracing | Three million recorded traces x \$5/million + three million queried/scanned x \$0.50/million | \$16.50 |
-| Optional WAF, included here | One ACL: \$5; ten ordinary rules: \$10; 300 million requests: \$180 | \$195.00 |
+| Optional WAF, included here | One ACL: \$5, ten ordinary rules: \$10, 300 million requests: \$180 | \$195.00 |
 | ECR image storage | 5 GB x \$0.10/GB-month | \$0.50 |
-| Route 53 | One hosted zone; qualifying ALB alias queries have no query charge | \$0.50 |
+| Route 53 | One hosted zone, qualifying ALB alias queries have no query charge | \$0.50 |
 | Secrets Manager | Three secrets x \$0.40 + 10,000 API calls x \$0.05/10,000 | \$1.25 |
 | **Modeled total** | Sum of displayed line items | **\$1,424.99** |
 | **Planning budget** | Approximately 12% above the modeled total | **\$1,600** |
@@ -393,11 +393,11 @@ $1,424.99 - $474.50 provisioned reads - $28.47 provisioned writes
 = $1,085.77/month, approximately $1,090
 ```
 
-DynamoDB's [billing mode](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BillingModeSummary.html) applies to both read and write throughput on a table. Replacing only its read line while keeping provisioned write charges would mix two incompatible configurations. Both tables switch modes in this comparison; the task count and remaining footprint stay the same. Warm throughput, quotas, maximum settings, and hot keys still need the original load tests.
+DynamoDB's [billing mode](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BillingModeSummary.html) applies to both read and write throughput on a table. Replacing only its read line while keeping provisioned write charges would mix two incompatible configurations. Both tables switch modes in this comparison. The task count and remaining footprint stay the same. Warm throughput, quotas, maximum settings, and hot keys still need the original load tests.
 
 | Scenario | What changes | Estimate |
 | --- | --- | ---: |
-| Normal traffic, provisioned mode | 300 million lookups; six tasks, 5,000 RCU, 60 WCU ready all month | About \$1,425 full footprint |
+| Normal traffic, provisioned mode | 300 million lookups, six tasks, 5,000 RCU, 60 WCU ready all month | About \$1,425 full footprint |
 | Normal traffic, on-demand mode | Replace both provisioned database lines with consumed read and write units | About \$1,090 full footprint |
 | Target rate sustained throughout every active window | 1,000/sec x 16 h/day x 30 days = 1.728 billion lookups and 17,280 GB approximate payload | About \$2,390 **core only** |
 

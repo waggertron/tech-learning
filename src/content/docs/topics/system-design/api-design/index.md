@@ -43,7 +43,7 @@ GET    /users/42/orders/7     -> get order 7 for user 42
 | POST | No | No |
 | PATCH | No (usually) | No |
 
-**Idempotent** means calling the operation N times produces the same result as calling it once. DELETE /users/42 twice deletes the user once; the second call returns 404, which is fine.
+**Idempotent** means repeating an identical request has the same intended effect on the server as sending it once. The first `DELETE /users/42` may return 204 and a retry may return 404. In both cases the user is absent afterward.
 
 POST is not idempotent by default. Submitting a payment form twice creates two charges. To make POST operations safe to retry, use an **idempotency key**: the client generates a unique ID for the request, includes it in a header (e.g. `Idempotency-Key: abc-123`), and the server stores the response keyed by that ID. On retry, the server returns the stored response instead of re-executing.
 
@@ -152,7 +152,7 @@ query {
 
 **GraphQL weaknesses:**
 - N+1 query problem: fetching a list of 100 users, each with orders, naively fires 101 database queries. Mitigated by DataLoader (batch + cache).
-- Caching is harder (single POST endpoint; HTTP caching relies on URL + method).
+- Caching is harder when queries use POST, because standard HTTP caches commonly cache GET responses by URL.
 - More complex server implementation.
 
 Best for: mobile apps (where bandwidth and round trips are expensive), complex relational data, BFF (Backend for Frontend) patterns.

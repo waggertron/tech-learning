@@ -17,7 +17,7 @@ Search is the query interface to a knowledge base, and social search adds two co
 - **Inverted index and posting lists**: for each word in the corpus, the inverted index stores a sorted list of document IDs that contain that word (a posting list). Boolean queries (AND, OR) become set intersections and unions over posting lists. Posting lists are compressed with delta encoding, storing differences between consecutive document IDs rather than absolute values, saving 40-60% of space.
 - **Index sharding strategies**: two options. Shard by term: all documents containing a given term reside on the same shard (fast for AND queries, catastrophic for hot terms like "the"). Shard by document ID: all terms for a given document are co-located on one shard (easy deletion, requires fan-out for multi-term queries). Production systems use document sharding with fan-out: query all N shards in parallel, merge results.
 - **BM25 ranking**: an improvement over TF-IDF that accounts for document length normalization and term saturation. Score(doc, query) is a sum over query terms of IDF * TF-normalized. Adding social affinity (do you interact with this poster?) and recency decay produces the final ranking.
-- **Typeahead with prefix caching**: each keystroke triggers a prefix query. The top-10 results for each prefix are cached in Redis with a 5-minute TTL. Hot prefixes (typed millions of times per hour) are refreshed proactively by a background job; cold prefixes are filled on first miss.
+- **Typeahead with prefix caching**: each keystroke triggers a prefix query. The top-10 results for each prefix are cached in Redis with a 5-minute TTL. Hot prefixes (typed millions of times per hour) are refreshed proactively by a background job. Cold prefixes are filled on first miss.
 - **Privacy filtering**: Facebook posts have visibility (public, friends-only, custom). A post may be in the index but not returnable to a given query user. Post-query filtering retrieves top-N candidates from the index, applies visibility checks, discards ineligible results, and re-ranks. Pre-query fanout indexing (only index to authorized users) is prohibitively expensive for public posts.
 
 ### Carried forward from prior entries
@@ -41,7 +41,7 @@ Ask these before drawing anything:
 What the answers reveal:
 - Privacy scope determines the complexity of the post-query filter and whether per-user index fanout is even considered
 - A 100ms p99 target with 20-shard fanout means each shard must respond in under 80ms (leaving 20ms for merge and rank)
-- Sub-second index freshness requires a streaming pipeline; batch indexing cannot meet it
+- Sub-second index freshness requires a streaming pipeline. Batch indexing cannot meet it
 - Social ranking signals add a separate affinity score computation that must be cached per (querier, post_author) pair
 - Multilingual corpus requires per-language tokenization pipelines and language detection
 
@@ -802,7 +802,7 @@ func proactiveTypeaheadRefresh(ctx context.Context) error {
 
 ## Failure modes
 
-**Index worker lag**: if the Kafka consumer for the index worker falls behind, newly posted content does not appear in search results immediately. Monitor consumer group lag; alert at 60 seconds of lag. Scale index workers horizontally (more consumer partitions). The post-created event stays in Kafka for 7 days; no posts are permanently lost from the index.
+**Index worker lag**: if the Kafka consumer for the index worker falls behind, newly posted content does not appear in search results immediately. Monitor consumer group lag. Alert at 60 seconds of lag. Scale index workers horizontally (more consumer partitions). The post-created event stays in Kafka for 7 days. Workers can replay those events if they catch up within the retention window.
 
 **Shard failure**: one of 20 Elasticsearch shards goes down. Queries fan out to 19 shards. Results are incomplete for documents on the failed shard. Elasticsearch replicas (each shard has one replica on a different node) provide automatic failover within 30 seconds. Surface the shard health status in API responses so clients know results may be incomplete.
 
@@ -812,7 +812,7 @@ func proactiveTypeaheadRefresh(ctx context.Context) error {
 
 ## Key takeaways
 
-**The inverted index is the data structure; everything else is infrastructure.** Posting lists, BM25 ranking, and delta encoding are the core. The Kafka pipeline, Elasticsearch sharding, and Redis caching are the scaffolding that makes the core work at scale.
+**The inverted index is the data structure. Everything else is infrastructure.** Posting lists, BM25 ranking, and delta encoding are the core. The Kafka pipeline, Elasticsearch sharding, and Redis caching are the scaffolding that makes the core work at scale.
 
 **Shard-by-document with fan-out is the right choice for social search.** Shard-by-term creates hot shards for common words ("the", "I", "my"). Shard-by-document distributes load evenly. The cost is fan-out on every query, which is manageable with parallel async requests.
 

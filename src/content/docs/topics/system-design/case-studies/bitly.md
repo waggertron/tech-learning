@@ -16,7 +16,7 @@ An older [URL Shortener case study](../url-shortener/) covers the same fundament
 
 ### Introduced here
 
-- **ID generation (base62 encoding, Snowflake-style distributed ID service):** every system needs to mint unique identifiers at high throughput. This entry walks through three strategies and explains why Snowflake wins. The same decision recurs in Dropbox (block IDs), WhatsApp (message IDs), and LeetCode (submission IDs).
+- **ID generation (base62 encoding, Snowflake-style distributed ID service):** every system needs to mint unique identifiers at high throughput. This entry walks through three strategies and compares compact codes with independently generated IDs. The same decision recurs in Dropbox (block IDs), WhatsApp (message IDs), and LeetCode (submission IDs).
 - **Redis as a read cache:** short-code-to-URL lookups are read-heavy with extreme Zipf skew. Redis with LRU eviction exploits this. The same pattern appears in Ticketmaster (seat inventory), News Feed (sorted sets), and Uber (driver locations).
 - **Async analytics pipeline via Kafka:** writing analytics synchronously in the redirect path doubles latency. Every entry after this one decouples a secondary write path using Kafka. Learn it once here.
 
@@ -70,7 +70,7 @@ Cache sizing:
   10 GB Redis holds ~50M mappings -- covers the hottest URLs with high hit rate
 ```
 
-**Design consequence**: storage (38 TB) is the constraint, not CPU or bandwidth. A single-node database cannot hold 38 TB efficiently; this system needs sharding or a distributed KV store.
+**Design consequence**: storage (38 TB) is the constraint, not CPU or bandwidth. Check whether a single node can serve the projected traffic and restore 38 TB within the recovery deadline before choosing a shard count.
 
 ## High-level design
 
@@ -106,7 +106,7 @@ GET /{short_code}
 
 ## Deep dive: ID generation
 
-This is the most interesting part of the problem. You need to generate a short code (7 characters) that is globally unique across all servers, not easily guessable, and produced without a round-trip to the database on every write.
+How short must the code be? Seven base62 characters hold 3.52 trillion distinct values. A distributed timestamp-based ID trades longer codes for local generation. Both counters and timestamp-based codes can be guessed.
 
 **Option 1: Auto-increment + base62 encoding**
 
@@ -141,27 +141,27 @@ print(decode_base62('4c92'))      # 1000000
 ```typescript
 const CHARS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'; // 62 chars
 
-function encodeBase62(n: number): string {
-  if (n === 0) return CHARS[0];
+function encodeBase62(n: bigint): string {
+  if (n === 0n) return CHARS[0];
   const result: string[] = [];
-  while (n > 0) {
-    result.push(CHARS[n % 62]);
-    n = Math.floor(n / 62);
+  while (n > 0n) {
+    result.push(CHARS[Number(n % 62n)]);
+    n /= 62n;
   }
   return result.reverse().join('');
 }
 
-function decodeBase62(s: string): number {
-  let result = 0;
+function decodeBase62(s: string): bigint {
+  let result = 0n;
   for (const ch of s) {
-    result = result * 62 + CHARS.indexOf(ch);
+    result = result * 62n + BigInt(CHARS.indexOf(ch));
   }
   return result;
 }
 
-console.log(encodeBase62(1));         // '1'
-console.log(encodeBase62(100000));    // 'q0U'
-console.log(encodeBase62(1000000));   // '4c92'
+console.log(encodeBase62(1n));         // '1'
+console.log(encodeBase62(100000n));    // 'q0U'
+console.log(encodeBase62(1000000n));   // '4c92'
 console.log(decodeBase62('4c92'));    // 1000000
 ```
 
@@ -175,7 +175,7 @@ import (
 
 const chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-func encodeBase62(n int) string {
+func encodeBase62(n int64) string {
 	if n == 0 {
 		return string(chars[0])
 	}
@@ -244,7 +244,7 @@ class SnowflakeGenerator:
 
 gen = SnowflakeGenerator(machine_id=1)
 id1 = gen.next_id()
-print(encode_base62(id1))  # 7-character short code
+print(encode_base62(id1))  # up to 11 base62 characters
 ```
 
 ```typescript
@@ -280,7 +280,7 @@ class SnowflakeGenerator {
 
 const gen = new SnowflakeGenerator(1);
 const id1 = gen.nextId();
-console.log(encodeBase62(Number(id1))); // 7-character short code
+console.log(encodeBase62(id1)); // up to 11 base62 characters
 ```
 
 ```go
@@ -328,7 +328,7 @@ func (g *SnowflakeGenerator) NextID() int64 {
 func main() {
 	gen := NewSnowflakeGenerator(1)
 	id1 := gen.NextID()
-	fmt.Println(encodeBase62(int(id1))) // 7-character short code
+	fmt.Println(encodeBase62(id1)) // up to 11 base62 characters
 }
 ```
 
@@ -342,7 +342,7 @@ Deterministic: the same long URL always produces the same short code (built-in d
 
 Problem: MD5 collisions. Two different URLs can produce the same 7-character prefix. Must detect collisions and handle them (append a counter, rehash). Collision probability with 7 chars from a 128-bit hash is low (~1 in 3.5T) but non-zero and grows as the database fills.
 
-**Recommendation**: use the Snowflake-style ID service. It removes the single-point bottleneck, produces globally unique IDs, and is simple to reason about.
+If seven characters is a hard limit, allocate ranges of counter values to servers and base62-encode each value locally. If codes can grow to 11 characters, the full 63-bit Snowflake fits. Assign unique machine IDs and handle clock rollback before issuing more IDs.
 
 ## Deep dive: redirect semantics (301 vs 302)
 
@@ -633,7 +633,7 @@ The redirect path stays at under 10ms. The analytics pipeline has seconds of lat
 
 ## Failure modes
 
-**ID service outage**: short URL creation fails. App servers have pre-fetched ID ranges locally, so they continue creating URLs for their remaining local buffer (typically thousands of IDs). After exhaustion, they fail gracefully with a 503. Mitigation: run multiple ID service replicas; each generates IDs from a different machine_id partition.
+**ID service outage**: each app server can create short URLs until it exhausts its local ID buffer, then returns a 503 for new creations. Run multiple ID service replicas with distinct machine IDs.
 
 **Cache cluster failure**: redirects fall through to the database. Read load spikes from 11,574 QPS to full load with no cache hits. The database must handle peak read QPS alone. Mitigate with read replicas and connection pooling (PgBouncer). This is why read replicas matter even when you have Redis.
 
@@ -641,7 +641,7 @@ The redirect path stays at under 10ms. The analytics pipeline has seconds of lat
 
 **URL expiration race**: a URL expires at exactly the moment two requests arrive. One reads from the cache (still valid), one gets a 410 from the database. Use the cache TTL to match the expiration time exactly: when the URL expires, the cache entry expires simultaneously.
 
-**Kafka lag**: if the analytics consumer falls behind, redirect events queue up in Kafka. This does not affect redirect latency (the producer is fire-and-forget), but analytics dashboards show stale data. Monitor consumer lag; add consumer instances to catch up.
+**Kafka lag**: if the analytics consumer falls behind, redirect events queue up in Kafka. This does not affect redirect latency (the producer is fire-and-forget), but analytics dashboards show stale data. Monitor consumer lag and add consumer instances to catch up.
 
 ## Key takeaways
 
@@ -649,7 +649,7 @@ The redirect path stays at under 10ms. The analytics pipeline has seconds of lat
 
 **301 vs 302 is a signal detail.** It is easy to mention and almost always missed. Bringing it up unprompted shows you have thought about analytics, not just the happy path.
 
-**Compute storage before designing the DB.** 38 TB rules out a single-node Postgres setup. The number forces a conversation about sharding, distributed KV stores, or tiered storage. Let the numbers drive the decision.
+**Compute storage before designing the DB.** 38 TB sets a concrete size for backup and restore tests. The number forces a conversation about sharding, distributed KV stores, or tiered storage. Let the numbers drive the decision.
 
 **The analytics pipeline is a fanout problem.** Every redirect fans out to an analytics write. Decoupling this with Kafka is the canonical pattern that reappears in notifications, audit logs, and activity feeds throughout this series.
 

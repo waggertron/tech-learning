@@ -15,7 +15,7 @@ The online judge is one of the more unusual system design problems because the c
 ### Introduced here
 
 - **Sandboxed code execution**: Docker containers with seccomp profiles, cgroup resource limits (CPU, memory, wall-clock time), and disabled networking. The hard problem is isolating untrusted user code so one submission cannot affect another or harm the host.
-- **Worker pool pattern**: a fixed pool of execution workers consumes from a bounded Kafka queue. Backpressure is signaled when the queue depth exceeds a threshold. Workers do not spin up on demand; pool size is tuned to the warm container count.
+- **Worker pool pattern**: a fixed pool of execution workers consumes from a bounded Kafka queue. Backpressure is signaled when the queue depth exceeds a threshold. Workers do not spin up on demand. Pool size is tuned to the warm container count.
 - **Warm container pool**: a background manager keeps N containers pre-started and idle. Submissions claim a container from the pool, execute, then return the container. Startup time drops from ~500ms (cold Docker pull + init) to under 50ms.
 - **Test case runner**: each submission runs against N test cases sequentially. Execution halts on the first failure and returns the verdict: Accepted, Wrong Answer, Time Limit Exceeded, Memory Limit Exceeded, or Runtime Error.
 
@@ -50,12 +50,13 @@ For this walkthrough: 10M DAU, 3 submissions/user/day average, contest mode supp
 Submission QPS:
   10M DAU * 3 submissions/day = 30M submissions/day
   30M / 86,400 = 347 submission QPS (steady state)
-  Contest peak (10x): 3,470 concurrent submissions
+  Contest peak (10x): 3,470 submissions per second
 
 Execution time per submission:
   100 test cases * 10ms avg = 1 second per submission
   At 347 QPS: need 347 containers running in parallel
-  At 3,470 peak: need 3,470 containers (pre-warm before contests)
+  At 3,470 submissions/s × 1 s mean execution time: 3,470 busy containers on average
+  Add spare warm capacity for bursts and startup delays.
 
 Storage:
   Code: 30M * 2 KB avg = 60 GB/day raw submissions
@@ -724,7 +725,7 @@ The sorted set is checkpointed to PostgreSQL every 60 seconds by a background jo
 
 ## Failure modes
 
-**Container pool exhaustion**: during a surprise traffic spike or a contest with more participants than anticipated, the pool runs out of warm containers. New submissions queue in Kafka. Workers spin up cold containers as backup (slower, but correct). Monitor pool depth; alert at 20% remaining.
+**Container pool exhaustion**: during a surprise traffic spike or a contest with more participants than anticipated, the pool runs out of warm containers. New submissions queue in Kafka. Workers spin up cold containers as backup (slower, but correct). Alert when only 20% of the warm pool remains.
 
 **Judge worker crash mid-execution**: the submission record in PostgreSQL stays in `status=running`. A watchdog job scans for submissions that have been running more than 60 seconds and requeues them to Kafka. Idempotent by submission ID: the second run overwrites the first.
 
@@ -734,7 +735,7 @@ The sorted set is checkpointed to PostgreSQL every 60 seconds by a background jo
 
 ## Key takeaways
 
-**Container startup time is the defining constraint.** Every code judge at scale uses warm pools. The 500ms cold-start vs 50ms warm-start difference matters enormously at 3,470 concurrent submissions during a contest. State this number early in an interview.
+**Container startup time is the defining constraint.** Every code judge at scale uses warm pools. The 500ms cold-start vs 50ms warm-start difference matters enormously at 3,470 submissions per second during a contest. State this number early in an interview.
 
 **The leaderboard is the News Feed sorted set in disguise.** Both use Redis ZADD with a computed score, both use ZREVRANGE for top-K queries. Recognizing this structural similarity lets you reuse your knowledge of the pattern in a new context.
 

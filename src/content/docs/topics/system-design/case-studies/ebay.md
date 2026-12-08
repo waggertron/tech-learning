@@ -15,7 +15,7 @@ eBay combines two genuinely hard problems in one product: a marketplace (catalog
 ### Introduced here
 
 - **Auction state machine**: PENDING -> ACTIVE -> ENDED, with bid placement only valid in ACTIVE state. Any bid past the end time is rejected. The state machine is the financial source of truth.
-- **Proxy bidding**: users submit a maximum bid, not a specific bid amount. The system automatically outbids competitors on their behalf up to their maximum. This keeps the current price one increment above the second-highest max bid.
+- **Proxy bidding**: users submit a maximum bid, not a specific bid amount. The system automatically outbids competitors on their behalf up to their maximum. The runner-up's maximum and the winning bidder's cap determine the displayed price.
 - **Bid sniper problem**: legitimate users place bids in the final seconds to deny others the chance to counter-bid. Anti-snipe extension (automatically extend the auction by N minutes if a bid arrives in the last M seconds) is a policy decision, not a technical one.
 - **Payment escrow**: buyer pays immediately, funds held until seller ships and buyer confirms receipt. Escrow service sits between payment processor and seller payout.
 
@@ -111,7 +111,6 @@ POST /auctions
 POST /auctions/{id}/bids
   body:    { max_bid: decimal, idempotency_key: uuid }
   returns: { bid_id, current_price, is_winning: bool }
-          or 409 if outbid immediately by existing proxy bid
           or 410 if auction has ended
 
 GET /auctions/{id}
@@ -125,229 +124,81 @@ WebSocket /auctions/{id}/watch
 
 ## Deep dive: bid placement with distributed lock
 
-Bid placement is a check-and-write that must be atomic: check that the auction is still active, check that the new max_bid exceeds the current highest, update current_price, record the bid. Two concurrent bids must not both succeed at the same price.
+Two bids can reach different workers at the same time. A short Redis lease per auction reduces contention. PostgreSQL serializes the committed changes even if the lease expires while a worker is paused.
+
+Within one transaction, lock the auction row before reading or updating its bids. Check for a stored result for this bidder and request key. On a retry, return that result. For a new request, verify the auction is open, validate the submitted maximum, then update the bidder's standing maximum and assign its acceptance sequence under the lock. Keep one standing maximum per bidder.
+
+```sql
+SELECT auction_id, end_time, start_price, status
+FROM auctions
+WHERE auction_id = $1
+FOR UPDATE;
+```
+
+After recording the new maximum, retrieve the leading two bidders under the same lock. The sequence records when each bidder submitted their current maximum.
+
+```sql
+SELECT user_id, max_bid
+FROM standing_bids
+WHERE auction_id = $1
+ORDER BY max_bid DESC, acceptance_sequence ASC
+LIMIT 2;
+```
+
+Use the pricing rule below, then persist the winner, displayed price, result for this request key, and an outbox event in the transaction. A losing bid can still raise the displayed price. Release the Redis lease only if the worker still owns it. A separate publisher forwards committed events to Kafka.
+
+The transaction helper below locks the auction row before invoking its callback. The lease helper releases only a matching owner token. Each database operation inside the callback uses that same transaction.
 
 ```python
-import redis
-import uuid
-
-r = redis.Redis()
-
-def place_bid(auction_id: str, user_id: str, max_bid: float, idempotency_key: str) -> dict:
-    lock_key = f"auction:lock:{auction_id}"
-    lock_val = str(uuid.uuid4())
-    # Acquire per-auction lock (10-second TTL -- enough for one bid processing cycle)
-    acquired = r.set(lock_key, lock_val, nx=True, px=10_000)
-    if not acquired:
-        raise RetryableError("auction temporarily busy, retry")
-
-    try:
-        auction = db.get_auction(auction_id)
-
-        if auction["status"] != "ACTIVE":
-            raise AuctionEndedError()
-        if auction["end_time"] <= now():
-            raise AuctionEndedError()
-
-        # Check for existing bid from this user (proxy bid update)
-        existing = db.get_bid(auction_id, user_id)
-        if existing and existing["max_bid"] >= max_bid:
-            raise BidTooLowError("your existing max bid is already higher")
-
-        # Proxy bid resolution: new current_price = min(max_bid, second_highest_max + increment)
-        second_highest = db.get_second_highest_max_bid(auction_id, exclude_user=user_id)
-        increment = get_bid_increment(auction["current_price"])
-        new_current = min(max_bid, second_highest + increment) if second_highest else auction["start_price"]
-
-        if max_bid <= auction["current_price"]:
-            return {"is_winning": False, "current_price": auction["current_price"]}
-
-        # Idempotency: check if this key was already processed
-        if db.bid_exists_by_idempotency_key(idempotency_key):
-            return db.get_bid_result(idempotency_key)
-
-        bid_id = snowflake_id()
-        db.write_bid(auction_id, user_id, bid_id, max_bid, new_current, idempotency_key)
-        db.update_auction_current_price(auction_id, new_current, winning_bidder=user_id)
-
-        # Anti-snipe: if bid arrives within 5 minutes of end, extend by 5 minutes
-        if auction["end_time"] - now() < 300:
-            db.extend_auction(auction_id, seconds=300)
-
-        publish_bid_event(auction_id, bid_id, new_current)
-
-        return {"bid_id": bid_id, "current_price": new_current, "is_winning": True}
-    finally:
-        # Release lock only if we still own it
-        release_lock(r, lock_key, lock_val)
+def place_bid(auction_id, bidder_id, maximum, request_key):
+    with auction_lease(auction_id), db.locked_auction(auction_id) as tx:
+        previous = tx.result_for(bidder_id, request_key)
+        if previous is not None:
+            return previous
+        tx.validate_and_record_maximum(bidder_id, maximum)
+        winner, price = tx.resolve_proxy_price()
+        return tx.record_result_and_outbox(bidder_id, request_key, winner, price)
 ```
 
 ```typescript
-import { createClient } from 'redis';
-import { randomUUID } from 'crypto';
-
-const redis = createClient({ url: 'redis://redis-locks:6379' });
-await redis.connect();
-
-interface BidResult {
-  bid_id?: string;
-  current_price: number;
-  is_winning: boolean;
-}
-
-async function placeBid(
-  auctionId: string,
-  userId: string,
-  maxBid: number,
-  idempotencyKey: string
-): Promise<BidResult> {
-  const lockKey = `auction:lock:${auctionId}`;
-  const lockVal = randomUUID();
-  // Acquire per-auction lock (10-second TTL -- enough for one bid processing cycle)
-  const acquired = await redis.set(lockKey, lockVal, { NX: true, PX: 10_000 });
-  if (!acquired) {
-    throw new RetryableError('auction temporarily busy, retry');
-  }
-
-  try {
-    const auction = await db.getAuction(auctionId);
-
-    if (auction.status !== 'ACTIVE') throw new AuctionEndedError();
-    if (auction.end_time <= now()) throw new AuctionEndedError();
-
-    // Check for existing bid from this user (proxy bid update)
-    const existing = await db.getBid(auctionId, userId);
-    if (existing && existing.max_bid >= maxBid) {
-      throw new BidTooLowError('your existing max bid is already higher');
-    }
-
-    // Proxy bid resolution: new current_price = min(max_bid, second_highest_max + increment)
-    const secondHighest = await db.getSecondHighestMaxBid(auctionId, { excludeUser: userId });
-    const increment = getBidIncrement(auction.current_price);
-    const newCurrent = secondHighest
-      ? Math.min(maxBid, secondHighest + increment)
-      : auction.start_price;
-
-    if (maxBid <= auction.current_price) {
-      return { is_winning: false, current_price: auction.current_price };
-    }
-
-    // Idempotency: check if this key was already processed
-    if (await db.bidExistsByIdempotencyKey(idempotencyKey)) {
-      return db.getBidResult(idempotencyKey);
-    }
-
-    const bidId = snowflakeId();
-    await db.writeBid(auctionId, userId, bidId, maxBid, newCurrent, idempotencyKey);
-    await db.updateAuctionCurrentPrice(auctionId, newCurrent, userId);
-
-    // Anti-snipe: if bid arrives within 5 minutes of end, extend by 5 minutes
-    if (auction.end_time - now() < 300) {
-      await db.extendAuction(auctionId, 300);
-    }
-
-    await publishBidEvent(auctionId, bidId, newCurrent);
-
-    return { bid_id: bidId, current_price: newCurrent, is_winning: true };
-  } finally {
-    // Release lock only if we still own it
-    await releaseLock(redis, lockKey, lockVal);
-  }
+async function placeBid(auctionId: string, bidderId: string, maxCents: number, key: string) {
+  return withAuctionLease(auctionId, () => db.withLockedAuction(auctionId, async tx => {
+    const previous = await tx.resultFor(bidderId, key);
+    if (previous) return previous;
+    await tx.validateAndRecordMaximum(bidderId, maxCents);
+    const { winner, price } = await tx.resolveProxyPrice();
+    return tx.recordResultAndOutbox(bidderId, key, winner, price);
+  }));
 }
 ```
 
 ```go
-package main
-
-import (
-	"context"
-	"fmt"
-	"math"
-	"time"
-
-	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
-)
-
-type BidResult struct {
-	BidID        string  `json:"bid_id,omitempty"`
-	CurrentPrice float64 `json:"current_price"`
-	IsWinning    bool    `json:"is_winning"`
-}
-
-func placeBid(ctx context.Context, auctionID, userID string, maxBid float64, idempotencyKey string) (*BidResult, error) {
-	lockKey := fmt.Sprintf("auction:lock:%s", auctionID)
-	lockVal := uuid.New().String()
-	// Acquire per-auction lock (10-second TTL -- enough for one bid processing cycle)
-	acquired, err := rdb.SetNX(ctx, lockKey, lockVal, 10*time.Second).Result()
-	if err != nil {
-		return nil, err
-	}
-	if !acquired {
-		return nil, &RetryableError{msg: "auction temporarily busy, retry"}
-	}
-
-	defer releaseLock(ctx, rdb, lockKey, lockVal)
-
-	auction, err := db.GetAuction(ctx, auctionID)
-	if err != nil {
-		return nil, err
-	}
-
-	if auction.Status != "ACTIVE" {
-		return nil, &AuctionEndedError{}
-	}
-	if auction.EndTime <= time.Now().Unix() {
-		return nil, &AuctionEndedError{}
-	}
-
-	// Check for existing bid from this user (proxy bid update)
-	existing, _ := db.GetBid(ctx, auctionID, userID)
-	if existing != nil && existing.MaxBid >= maxBid {
-		return nil, &BidTooLowError{msg: "your existing max bid is already higher"}
-	}
-
-	// Proxy bid resolution: new current_price = min(max_bid, second_highest_max + increment)
-	secondHighest, _ := db.GetSecondHighestMaxBid(ctx, auctionID, userID)
-	increment := getBidIncrement(auction.CurrentPrice)
-	newCurrent := auction.StartPrice
-	if secondHighest > 0 {
-		newCurrent = math.Min(maxBid, secondHighest+increment)
-	}
-
-	if maxBid <= auction.CurrentPrice {
-		return &BidResult{IsWinning: false, CurrentPrice: auction.CurrentPrice}, nil
-	}
-
-	// Idempotency: check if this key was already processed
-	if existing, _ := db.BidExistsByIdempotencyKey(ctx, idempotencyKey); existing {
-		return db.GetBidResult(ctx, idempotencyKey)
-	}
-
-	bidID := snowflakeID()
-	if err := db.WriteBid(ctx, auctionID, userID, bidID, maxBid, newCurrent, idempotencyKey); err != nil {
-		return nil, err
-	}
-	if err := db.UpdateAuctionCurrentPrice(ctx, auctionID, newCurrent, userID); err != nil {
-		return nil, err
-	}
-
-	// Anti-snipe: if bid arrives within 5 minutes of end, extend by 5 minutes
-	if auction.EndTime-time.Now().Unix() < 300 {
-		db.ExtendAuction(ctx, auctionID, 300)
-	}
-
-	publishBidEvent(ctx, auctionID, bidID, newCurrent)
-
-	return &BidResult{BidID: bidID, CurrentPrice: newCurrent, IsWinning: true}, nil
+func placeBid(ctx context.Context, auctionID, bidderID string, maxCents int64, key string) (*BidResult, error) {
+    release, err := acquireAuctionLease(ctx, auctionID)
+    if err != nil {
+        return nil, err
+    }
+    defer release()
+    return db.WithLockedAuction(ctx, auctionID, func(tx AuctionTx) (*BidResult, error) {
+        previous, err := tx.ResultFor(bidderID, key)
+        if err != nil || previous != nil {
+            return previous, err
+        }
+        if err := tx.ValidateAndRecordMaximum(bidderID, maxCents); err != nil {
+            return nil, err
+        }
+        winner, price, err := tx.ResolveProxyPrice()
+        if err != nil {
+            return nil, err
+        }
+        return tx.RecordResultAndOutbox(bidderID, key, winner, price)
+    })
 }
 ```
 
-The per-auction lock (not a global lock) means 10M active auctions have 10M independent lock namespaces. Contention only occurs within a single auction, and only in the final minutes when bid frequency is highest.
-
 ## Deep dive: proxy bidding
 
-Proxy bidding (eBay's "automatic bidding") means the user states their maximum willingness to pay, and the system bids on their behalf. The current displayed price is always the minimum amount needed to beat the second-highest bidder by one increment.
+Proxy bidding (eBay's "automatic bidding") means the user states their maximum willingness to pay, and the system bids on their behalf. The first bidder leads at the starting price. With two or more bidders, take the runner-up's maximum plus the increment and cap the result at the leader's maximum. The earliest accepted maximum wins a tie. The examples below use the two rows in the query's order.
 
 ```python
 BID_INCREMENTS = [
@@ -372,7 +223,10 @@ def resolve_proxy_bids(auction_id: str):
     """Re-resolve after any bid to set correct current price."""
     top_two = db.get_top_two_max_bids(auction_id)
     if len(top_two) < 2:
-        return top_two[0]["max_bid"] if top_two else 0
+        price = db.get_start_price(auction_id)
+        if top_two:
+            db.set_current_price(auction_id, price, winner=top_two[0]["user_id"])
+        return price
 
     winner_max = top_two[0]["max_bid"]
     second_max = top_two[1]["max_bid"]
@@ -411,7 +265,9 @@ async function resolveProxyBids(auctionId: string): Promise<number> {
   // Re-resolve after any bid to set correct current price
   const topTwo: MaxBidRow[] = await db.getTopTwoMaxBids(auctionId);
   if (topTwo.length < 2) {
-    return topTwo[0]?.max_bid ?? 0;
+    const price = await db.getStartPrice(auctionId);
+    if (topTwo.length) await db.setCurrentPrice(auctionId, price, topTwo[0].user_id);
+    return price;
   }
 
   const winnerMax = topTwo[0].max_bid;
@@ -464,10 +320,11 @@ func resolveProxyBids(ctx context.Context, auctionID string) (float64, error) {
 		return 0, err
 	}
 	if len(topTwo) < 2 {
-		if len(topTwo) == 1 {
-			return topTwo[0].MaxBid, nil
+		price, err := db.GetStartPrice(ctx, auctionID)
+		if err == nil && len(topTwo) == 1 {
+			err = db.SetCurrentPrice(ctx, auctionID, price, topTwo[0].UserID)
 		}
-		return 0, nil
+		return price, err
 	}
 
 	winnerMax := topTwo[0].MaxBid
@@ -481,7 +338,7 @@ func resolveProxyBids(ctx context.Context, auctionID string) (float64, error) {
 }
 ```
 
-A critical invariant: the displayed current price is always less than or equal to the winning bidder's max_bid, and always one increment above the second-highest max_bid. Max bids are never revealed to other users or the seller -- only the current price is visible.
+Suppose the runner-up offers $40 and the increment is $1. A leader willing to pay $45 leads at $41. A leader capped at $40.50 leads at $40.50. If both bidders offer $40, the earlier one leads at $40. Buyers see the displayed price while the service keeps the submitted maxima private.
 
 ## Deep dive: real-time bid updates
 
@@ -797,7 +654,7 @@ The escrow payment is idempotent: `create_escrow` uses `auction_id` as an idempo
 
 ## Failure modes
 
-**Bid service crash mid-auction**: the per-auction Redis lock has a 10-second TTL. If the bid service crashes while holding the lock, the lock expires and the next bid request acquires it. The interrupted bid may have partially written -- check for the idempotency key on recovery. If found, return the existing result; if not, the bid was never committed and the user should retry.
+**Bid service crash mid-auction**: the per-auction Redis lock has a 10-second TTL. If the bid service crashes while holding the lock, the lock expires and the next bid request acquires it. The interrupted bid may have partially written -- check for the idempotency key on recovery. If found, return the existing result. If not, the bid was never committed and the user should retry.
 
 **Auction End Scheduler failure**: auctions past their end time remain in ACTIVE state. A watchdog alerts if any auction in `auctions:ending` has an end_time more than 60 seconds in the past without transitioning to ENDED. On recovery, the scheduler processes the backlog in end_time order. Late closure adds minutes of extra bidding time -- acceptable as a degraded mode.
 
@@ -813,7 +670,7 @@ The escrow payment is idempotent: `create_escrow` uses `auction_id` as an idempo
 
 **Proxy bidding requires storing max bids as a secret.** The displayed current price is derived from the top two max bids -- but the max bids themselves are private. This means two separate values per user per auction: their max_bid (private) and the derived current_price (public). Never return max_bid in any API response to a user other than the owner.
 
-**The bid sniper problem has no clean technical fix.** Anti-snipe extension (auto-extend on late bid) is a business policy, not a technical solution. Some marketplaces (Amazon auctions) use it; eBay does not. The design must make the policy configurable at the auction level, not hardcoded.
+**The bid sniper problem has no clean technical fix.** Anti-snipe extension (auto-extend on late bid) is a business policy, not a technical solution. This example lets the seller choose an extension policy. The design must make the policy configurable at the auction level, not hardcoded.
 
 **The WebSocket fan-out pattern from WhatsApp and Uber is identical here.** The conn routing table, Redis pub/sub, and gateway architecture are the same. Recognizing this in an interview -- "this is the same real-time delivery layer we designed for the chat system" -- demonstrates pattern recognition across systems.
 

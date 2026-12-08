@@ -8,7 +8,7 @@ created: 2026-05-06
 updated: 2026-05-06
 ---
 
-CAP theorem states that a distributed data store can guarantee at most two of three properties simultaneously: Consistency, Availability, and Partition Tolerance. Eric Brewer introduced it in 2000. Gilbert and Lynch formally proved it in 2002.
+During a network partition, a distributed store cannot guarantee both linearizable reads and writes and a successful response to every request at a functioning node. Eric Brewer introduced it in 2000. Gilbert and Lynch formally proved it in 2002.
 
 ## The three properties
 
@@ -22,7 +22,7 @@ CAP theorem states that a distributed data store can guarantee at most two of th
 
 A network partition is not a rare edge case. In any real distributed system, network links fail. Packets are dropped. Switches reboot. Datacenters lose connectivity. The only way to avoid partition tolerance as a requirement is to run on a single machine, which eliminates distribution.
 
-In practice, the choice is always between C and A when a partition occurs. **CA** systems are single-node systems: not truly distributed.
+In practice, the choice is always between C and A when a partition occurs. When nodes can communicate, the system can provide both consistency and availability.
 
 ## CP systems: choose consistency over availability
 

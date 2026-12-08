@@ -287,11 +287,11 @@ Each transition is a DB update + event publication. The trip state is stored in 
 
 ## Failure modes
 
-**Location service overload**: 750K writes/sec and one Redis node goes down. Redis Cluster redistributes the load to remaining nodes; ~33% of location data is temporarily lost (those keys move to other nodes). Drivers whose keys migrated appear briefly unavailable. The 30-second TTL means they reappear on the next GPS update.
+**Location shard failure**: Drivers whose locations map to the failed shard may briefly disappear from nearby searches. A replica can take over. Drivers refresh missing entries on their next GPS update once the shard accepts writes again.
 
-**Matching service failure**: no new matches are created. Riders see "searching for a driver" indefinitely. Alert immediately (p99 match time is a key SLO). Restart the service; in-flight match offers are retried from the Kafka topic.
+**Matching service failure**: no new matches are created. Riders see "searching for a driver" indefinitely. Alert immediately (p99 match time is a key SLO). Restart the service. In-flight match offers are retried from the Kafka topic.
 
-**WebSocket gateway crash**: drivers and riders on that gateway are disconnected. Clients reconnect to any available gateway. Trip state is in Redis/PostgreSQL, so reconnecting clients can restore their view. Drivers resume sending location updates; the trip service reconnects the location-to-rider pipeline.
+**WebSocket gateway crash**: drivers and riders on that gateway are disconnected. Clients reconnect to any available gateway. Trip state is in Redis/PostgreSQL, so reconnecting clients can restore their view. Drivers resume sending location updates. The trip service reconnects the location-to-rider pipeline.
 
 **Surge pricing Flink job failure**: surge prices become stale (Redis TTL expires, all prices default to 1.0). This means no surge pricing -- acceptable as a degraded mode. Alert and restart the Flink job.
 
@@ -305,7 +305,7 @@ Each transition is a DB update + event publication. The trip state is stored in 
 
 **The trip state machine is the financial source of truth.** The COMPLETED transition triggers the payment charge. It must happen exactly once. This means PostgreSQL (not Redis) with ACID transactions for trip state, and an idempotency key for the payment service call.
 
-**Surge pricing is a stream processing problem.** Demand and supply change continuously. You need a real-time computation (Flink or Spark Streaming) that aggregates supply and demand per zone every few minutes and updates a cache. Batch processing (hourly MapReduce) is too slow; per-request computation is too expensive.
+**Surge pricing is a stream processing problem.** Demand and supply change continuously. You need a real-time computation (Flink or Spark Streaming) that aggregates supply and demand per zone every few minutes and updates a cache. Batch processing (hourly MapReduce) is too slow. Per-request computation is too expensive.
 
 ## References
 

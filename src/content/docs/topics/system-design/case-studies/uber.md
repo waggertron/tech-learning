@@ -39,7 +39,7 @@ Ask these before drawing anything:
 - **Ride types**: just standard rides, or pools, scheduled rides, delivery?
 
 What the answers reveal:
-- Global deployment means partitioning the driver location store by city or region; a single Redis instance cannot hold the world
+- Global deployment means partitioning the driver location store by city or region so each matching request searches a local driver pool
 - ETA-based matching requires a pre-computed travel time grid, which is a background job separate from the real-time matching path
 - Surge pricing adds a Flink streaming job and a separate data pipeline that does not belong on the ride-request critical path
 - Pool rides require matching multiple riders to one driver, which is a combinatorial optimization problem outside normal scope
@@ -276,7 +276,7 @@ func findNearbyDrivers(ctx context.Context, city string, riderLon, riderLat, rad
 }
 ```
 
-One subtlety: `GEORADIUS` returns drivers ordered by distance, but distance and ETA diverge significantly in dense urban areas. A driver 0.5 km away on a one-way street system may take four minutes to reach you; a driver 1.2 km away on a clear arterial may take two minutes. The ETA layer handles this.
+One subtlety: `GEORADIUS` returns drivers ordered by distance, but distance and ETA diverge significantly in dense urban areas. A driver 0.5 km away on a one-way street system may take four minutes to reach you. A driver 1.2 km away on a clear arterial may take two minutes. The ETA layer handles this.
 
 The city-level partition key (`drivers:available:{city}`) keeps each Redis cluster bounded. A city like New York with 50K active drivers at peak is a manageable sorted set. Do not use a global key: it creates a hot spot and makes partial failure handling difficult.
 
@@ -753,7 +753,7 @@ The surge multiplier is applied at ride request time: the fare estimate shown to
 
 ## Failure modes
 
-**Redis GEO cluster node failure**: consistent hashing routes most keys to surviving nodes. Drivers on the failed node's keyspace stop appearing in GEORADIUS queries until the node recovers or is replaced. Drivers do not disappear from active trips (trip state is in PostgreSQL); only new matching is affected.
+**Redis GEO cluster node failure**: consistent hashing routes most keys to surviving nodes. Drivers on the failed node's keyspace stop appearing in GEORADIUS queries until the node recovers or is replaced. PostgreSQL retains active trip assignments. Drivers in the unavailable location index temporarily miss new matches.
 
 **Driver stops sending GPS updates**: the `driver:alive:{driver_id}` key expires after 30 seconds. The driver is filtered out of GEORADIUS results automatically. If the driver is on an active trip, the rider's map stops updating but the trip record is unaffected.
 

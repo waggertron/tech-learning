@@ -22,9 +22,9 @@ The web crawler is one of those problems where the obvious design works for a hu
 
 ### Carried forward from prior entries
 
-- **Kafka as the URL queue**: same async pipeline from [URL Shortener](../url-shortener/). The frontier publishes discovered URLs; workers consume them. Kafka provides persistence, replay, and backpressure.
+- **Kafka as the URL queue**: same async pipeline from [URL Shortener](../url-shortener/). The frontier publishes discovered URLs for workers to fetch. Kafka provides persistence, replay, and backpressure.
 - **Consistent hashing for worker partitioning**: workers are assigned domain ranges by a consistent hash ring, same sharding concept from [URL Shortener](../url-shortener/) DB sharding. Adding or removing workers redistributes domain ownership gracefully.
-- **Redis for URL seen-cache**: same read cache pattern from [URL Shortener](../url-shortener/), now used to check whether a URL has been seen recently. The Bloom filter is the primary dedup store; Redis handles the hot recent-URL cache.
+- **Redis for URL seen-cache**: same read cache pattern from [URL Shortener](../url-shortener/), now used to check whether a URL has been seen recently. The Bloom filter is the primary deduplication structure. Redis caches recent URLs.
 
 ## Clarifying questions
 
@@ -40,7 +40,7 @@ What the answers reveal:
 - Full-web crawl vs focused crawl changes the URL frontier priority model significantly
 - A 2-week refresh cycle at 1B URLs sets the crawl rate target (826 URLs/sec)
 - Content use determines storage format: raw HTML for training data, extracted text for search indexing
-- Respecting robots.txt is non-negotiable for any production crawler; violating it leads to IP bans and legal exposure
+- Check the domain’s robots.txt rules before scheduling a fetch.
 
 For this walkthrough: full-web crawl, 1B URL corpus, 2-week refresh cycle, search indexing output, robots.txt compliance required.
 
@@ -449,7 +449,7 @@ var globalBloom = NewBloomFilter(10_000_000_000, 0.01)
 
 At 12 GB, this fits in the memory of a single large machine. In practice, partition the Bloom filter across multiple Redis instances using a consistent hash on the URL to determine which filter shard handles each lookup.
 
-The 1% false-positive rate means roughly 1 in 100 new URLs is incorrectly classified as already-seen and skipped. This is acceptable: the crawler will encounter these URLs again in future crawl cycles and the Bloom filter's false-positive rate does not compound (it does not produce false negatives, so pages are never permanently lost).
+The 1% false-positive rate means roughly 1 in 100 new URLs is incorrectly classified as already-seen and skipped. A repeated lookup against the same filter returns the same positive result, so a page can remain undiscovered. If complete coverage matters, confirm positive matches against an exact URL store before discarding them.
 
 ## Deep dive: robots.txt compliance
 
@@ -793,7 +793,7 @@ SimHash fingerprints are stored in a lookup table (e.g., Cassandra or a sorted f
 
 ## Failure modes
 
-**Worker crashes mid-crawl**: Kafka consumer offsets are committed after successful processing, not before. A crashed worker restarts and re-processes from the last committed offset. URLs may be fetched twice; the Bloom filter and content deduplication handle the redundant output.
+**Worker crashes mid-crawl**: Kafka consumer offsets are committed after successful processing, not before. A crashed worker restarts and re-processes from the last committed offset. URLs may be fetched twice. Deduplicate stored content by hash.
 
 **Domain becomes slow or unresponsive**: per-domain timeout (5 seconds) prevents a slow domain from blocking a worker. The URL is requed to Kafka with a backoff delay. After N consecutive timeouts, the domain is added to a temporary blocklist (Redis set with 1-hour TTL).
 
@@ -803,7 +803,7 @@ SimHash fingerprints are stored in a lookup table (e.g., Cassandra or a sorted f
 
 ## Key takeaways
 
-**Politeness is an architectural constraint, not an afterthought.** Partitioning workers by domain hash is the clean solution: each worker owns a domain set and enforces that domain's crawl delay without distributed coordination. Violating politeness does not just risk IP bans; it is considered abusive behavior.
+**Politeness is an architectural constraint, not an afterthought.** Partitioning workers by domain hash is the clean solution: each worker owns a domain set and enforces that domain's crawl delay without distributed coordination. Respect each host’s crawl delay to limit load on its servers.
 
 **The Bloom filter is the right dedup structure.** Storing 10B full URLs for exact dedup requires 1-10 TB. A Bloom filter does it in 12 GB with a 1% false-positive rate. The tradeoff (1% of new URLs skipped) is acceptable for a crawler that revisits pages on a 2-week cycle.
 

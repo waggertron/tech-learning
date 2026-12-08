@@ -98,10 +98,11 @@ When a user posts, that post must appear in the feed of everyone who follows the
 When a post is created, immediately write it into every follower's feed cache.
 
 ```python
-def on_post_created(post_id, author_id):
+def on_post_created(post_id, author_id, created_ms):
+    member = f"{created_ms:013d}:{post_id:020d}"
     followers = db.get_followers(author_id)  # could be millions
     for follower_id in followers:
-        r.zadd(f"feed:{follower_id}", {post_id: timestamp})
+        r.zadd(f"feed:{follower_id}", {member: 0})
         r.zremrangebyrank(f"feed:{follower_id}", 0, -1001)  # keep top 1000
 ```
 
@@ -116,12 +117,16 @@ When a user loads their feed, query the posts table for posts from all followees
 ```python
 def get_feed(user_id, limit=20, cursor=None):
     followees = db.get_followees(user_id)  # user follows these people
-    # Query posts from all followees since cursor
-    posts = db.query(
-        "SELECT * FROM posts WHERE user_id IN %s AND created_at < %s ORDER BY created_at DESC LIMIT %s",
-        followees, cursor, limit
+    # Decode the cursor to the last (created_ms, post_id) pair returned.
+    boundary = "" if cursor is None else "AND (created_ms, post_id) < (%s, %s)"
+    args = [followees]
+    if cursor is not None:
+        args.extend(map(int, cursor.split(":")))
+    args.append(limit)
+    return db.query(
+        f"SELECT * FROM posts WHERE user_id = ANY(%s) {boundary} "
+        "ORDER BY created_ms DESC, post_id DESC LIMIT %s", *args
     )
-    return merge_sorted(posts)
 ```
 
 **Pros**: no write amplification. Celebrities' posts are handled the same as anyone else's.
@@ -146,14 +151,16 @@ def on_post_created(post_id, author_id):
 
 def get_feed(user_id, limit=20, cursor=None):
     # 1. Get pre-computed feed from Redis (from fanout of regular users)
-    feed_post_ids = r.zrevrangebyscore(f"feed:{user_id}", "+inf", cursor, start=0, num=limit*2)
+    upper = "+" if cursor is None else f"({cursor}"
+    cached_keys = r.zrevrangebylex(f"feed:{user_id}", upper, "-", start=0, num=limit)
 
     # 2. Get celebrities this user follows
     celebrities = db.get_celebrity_followees(user_id)
-    celebrity_posts = db.get_recent_posts(celebrities, since=cursor, limit=limit)
+    celebrity_keys = db.get_post_keys_before(celebrities, cursor, limit=limit)
 
-    # 3. Merge and return top N by timestamp
-    return merge_and_trim([feed_post_ids, celebrity_posts], limit)
+    # Both sources return fixed-width text keys (use decoded Redis responses).
+    page = sorted(set(cached_keys).union(celebrity_keys), reverse=True)[:limit]
+    return page, page[-1] if page else None
 ```
 
 At read time, the merge of pre-computed + celebrity posts involves at most a few hundred celebrity posts -- fast even as a DB query.
@@ -164,16 +171,16 @@ Each user's feed is stored as a Redis sorted set:
 
 ```
 Key:   feed:{user_id}
-Score: post timestamp (Unix ms, used for chronological ordering)
-Value: post_id (integer)
+Score: 0 for every member
+Member: 13-digit creation time (Unix ms), colon, 20-digit post ID
 ```
 
 Operations:
-- Add post: `ZADD feed:{user_id} {timestamp} {post_id}`
-- Read feed: `ZREVRANGEBYSCORE feed:{user_id} +inf {cursor} LIMIT 0 20`
+- Add a post with `ZADD feed:{user_id} 0 {member}`. Zero-pad both numeric fields so text order matches numeric order.
+- Read the first page with `ZREVRANGEBYLEX feed:{user_id} + - LIMIT 0 20`. For later pages replace `+` with `({last_member}` to exclude the previous boundary. The ID breaks ties between posts created within the same millisecond.
 - Trim (keep only 1000 most recent): `ZREMRANGEBYRANK feed:{user_id} 0 -1001`
 
-**Memory estimate**: 1000 post IDs per user, each 8 bytes + Redis overhead ~50 bytes = 58 bytes/entry * 1000 = 58 KB per user. For 500M users: 500M * 58 KB = 29 TB. This does not fit in a single Redis node -- shard by user_id across a Redis cluster.
+**Memory estimate**: At 34 bytes per member and an assumed 50 bytes of Redis overhead, 1,000 entries take about 84 KB per user, or 42 TB for 500 million users. Measure the actual encoding and allocator overhead with representative data. This does not fit in a single Redis node -- shard by user_id across a Redis cluster.
 
 Only store active users in Redis. Users who have not logged in for 30 days can have their feed evicted and rebuilt on next login (cold start: fall back to pull model for the first load).
 

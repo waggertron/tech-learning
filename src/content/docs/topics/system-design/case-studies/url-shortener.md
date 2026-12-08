@@ -56,7 +56,7 @@ Bandwidth:
 ```
 Client
   |
-  +--[POST /shorten]--> API Gateway --> URL Service --> ID Generator
+  +--[POST /shorten]--> API Gateway --> URL Service --> Local random generator
   |                                         |               |
   |                                         v               v
   |                                    Database         short_code
@@ -87,9 +87,9 @@ GET /{short_code}
 
 ## Deep dive: ID generation
 
-This is the most interesting part of the problem. You need to generate a short code (7 characters) that is:
+The service needs a seven-character code with these properties:
 - Globally unique across all servers
-- Not guessable (security: users should not be able to enumerate other short URLs)
+- Random enough to prevent simple enumeration by incrementing a code. Private links need authorization.
 - Generated without a round-trip to the database on every write
 
 **Option 1: Auto-increment + base62 encoding**
@@ -127,7 +127,7 @@ A separate ID service generates unique IDs without database involvement. Each ID
 = 63-bit integer, ~4096 IDs/ms per machine, unique across 1024 machines
 ```
 
-App servers request IDs from the ID service in bulk (fetch 10,000 at a time), then serve from local memory. This removes the ID bottleneck entirely.
+App servers request IDs from the ID service in bulk (fetch 10,000 at a time), then serve from local memory. This removes the per-write allocation call. A 63-bit ID takes up to 11 base62 characters and exposes a time-based sequence.
 
 **Option 3: Hash the long URL**
 
@@ -137,7 +137,9 @@ Deterministic: the same long URL always produces the same short code (built-in d
 
 **Problem**: MD5 collisions. Two different URLs can produce the same 7-character prefix. Must detect collisions and handle them (append a counter, rehash). Collision probability with 7 chars from MD5 is low (~1 in 3.5T) but non-zero and grows as the database fills.
 
-**Recommendation**: use the Snowflake-style ID service. It removes the single-point bottleneck, produces globally unique IDs, and is simple to reason about. Custom aliases bypass the ID service and are stored directly.
+For the seven-character requirement, generate seven independent base62 characters with a cryptographically secure random generator in the URL service. Insert the mapping only if that code is free, using a unique key or conditional insert. Retry a collision with a new random code. This check happens in the mapping write itself. A custom alias uses the same uniqueness check and returns a conflict when taken.
+
+At 182.5 billion live mappings, about 5.2% of the 62⁷ codes are occupied. Each new assignment then needs about 1.05 insert attempts on average. The code space also makes valid links discoverable by random guessing at that occupancy.
 
 ## Deep dive: redirect semantics (301 vs 302)
 
@@ -161,8 +163,8 @@ Redirects are the dominant read load (34,700 QPS peak). The cache strategy:
 
 - Key: `short_code`
 - Value: `long_url`
-- TTL: no expiration if URLs are permanent; set TTL = URL expiration time if URLs expire
-- Eviction: LRU (most short codes are accessed rarely; a small fraction drives most traffic)
+- TTL: permanent URLs can remain until eviction. For expiring URLs, cap the TTL at the time remaining.
+- Eviction: LRU keeps frequently accessed codes in memory.
 
 Cache hit rate will be very high due to the Zipf distribution of link access: roughly 1% of URLs generate 80% of redirects. A Redis cluster with 10 GB of RAM can hold ~50M URL mappings, covering the hot 1% of 5B URLs.
 
@@ -219,7 +221,7 @@ The redirect path stays at <10ms. The analytics pipeline has seconds of latency 
 
 ## Failure modes
 
-**ID service outage**: short URL creation fails. App servers have pre-fetched ID ranges locally, so they can continue creating URLs for their remaining local range (typically thousands of IDs). After exhaustion, they fail gracefully with a 503.
+**Creation retries**: bound the number of collision retries per request. Track the collision rate to detect a shrinking supply of unused codes.
 
 **Cache cluster failure**: redirects fall through to the database. Read load increases dramatically. The database must handle peak read QPS without cache. Mitigate with connection pooling (PgBouncer) and read replicas. This is why having multiple DB read replicas matters.
 
@@ -229,7 +231,7 @@ The redirect path stays at <10ms. The analytics pipeline has seconds of latency 
 
 ## Key takeaways
 
-**The ID generation choice is the interview's real question.** Interviewers asking about URL shorteners are often testing whether you know the tradeoffs between database auto-increment (simple but creates a hotspot), UUID (no hotspot but wastes space and is unordered), and distributed ID generation (complex but scales). Know all three options and why the Snowflake-style service wins at high QPS.
+**The ID generation choice is the interview's real question.** Interviewers asking about URL shorteners are often testing whether you know the tradeoffs between database auto-increment (simple but creates a hotspot), UUID (no hotspot but wastes space and is unordered), and distributed ID generation (complex but scales). A longer public code can encode a distributed ID directly. A fixed seven-character random code needs a collision check when the mapping is written.
 
 **301 vs 302 is a signal question.** It is an easy detail to mention and almost always missed. Bringing it up unprompted signals that you have thought about analytics, not just the happy path.
 

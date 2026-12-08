@@ -12,16 +12,16 @@ Redis is an in-memory data structure server. Everything lives in RAM. Operations
 
 ## Data structures
 
-Redis exposes eight data structures. Each one has an internal encoding that changes automatically as the collection grows. Small collections use compact encodings that save memory; large ones promote to full data structures for speed.
+Redis exposes eight data structures. Each one has an internal encoding that changes automatically as the collection grows. Small collections use compact encodings that save memory. Larger collections promote to full data structures for speed.
 
 ### String
 
 Binary-safe blob, up to 512 MB.
 
 Internal encodings:
-- `int`: for integer values; stored directly as a long, no pointer overhead.
-- `embstr`: strings up to 44 bytes; object and buffer allocated in one contiguous malloc call.
-- `raw`: anything larger; separate allocations.
+- `int`: stores an integer directly in the object.
+- `embstr`: allocates the object and its short string buffer together (up to 44 bytes in this layout).
+- `raw`: uses separate allocations for the object and its buffer.
 
 Use: cache values, session tokens, counters (`INCR`/`DECR` are atomic).
 
@@ -190,7 +190,7 @@ Pure cache. Fastest. Data is lost on restart. Use this when Redis is purely a re
 
 ### RDB (Redis Database Backup)
 
-Point-in-time snapshot. Redis forks the process; the child writes the full dataset to a `.rdb` file using copy-on-write memory pages. The parent continues serving requests.
+Point-in-time snapshot. Redis forks a child process that writes the full dataset to a `.rdb` file using copy-on-write memory pages. The parent continues serving requests.
 
 Trigger manually:
 
@@ -224,7 +224,7 @@ Over time the AOF grows large. AOF rewrite compacts it by removing superseded co
 
 ### RDB + AOF
 
-Use both. RDB for fast restarts; AOF for durability between snapshots. This is the recommended production configuration when data loss is unacceptable.
+Snapshots provide periodic recovery points. An AOF records subsequent writes according to the configured fsync policy. With both enabled, Redis uses the AOF on restart.
 
 ## Replication
 
@@ -290,7 +290,7 @@ Good fit: datasets too large for one node, or workloads that need horizontal wri
 - **Single-threaded command execution**: no lock contention, no mutex overhead. One goroutine processes commands in order.
 - **All data in RAM**: no disk I/O on the read path.
 - **I/O multiplexing**: a single thread handles thousands of connections via `epoll` (Linux) or `kqueue` (macOS/BSD). The event loop processes ready events and dispatches commands.
-- **Redis 6.0 threaded I/O**: reading from sockets and writing responses is now multithreaded. Command execution remains single-threaded. Network throughput scales across cores; command logic stays lock-free.
+- **Redis 6.0 threaded I/O**: reading from sockets and writing responses is now multithreaded. Command execution remains single-threaded. Network throughput can scale across cores while command logic stays lock-free.
 
 ## Redis vs alternatives
 

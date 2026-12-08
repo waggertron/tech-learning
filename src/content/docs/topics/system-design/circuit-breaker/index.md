@@ -117,55 +117,55 @@ HALF-OPEN (allow a small number of test requests)
 
 **HALF-OPEN state**: allow a limited number of requests through to test if the downstream service has recovered. On success, return to CLOSED. On failure, return to OPEN.
 
+This example opens after five consecutive failures and admits one recovery probe. The lock protects admission and state changes. Calls already in flight when the circuit opens belong to an older generation, so their results cannot close it again.
+
 ```python
-import time
 from enum import Enum
+from threading import Lock
+from time import monotonic
 
 class State(Enum):
     CLOSED = "closed"
     OPEN = "open"
     HALF_OPEN = "half_open"
 
+class CircuitOpenError(RuntimeError):
+    pass
+
 class CircuitBreaker:
-    def __init__(self, failure_threshold=5, recovery_timeout=30, half_open_max=3):
+    def __init__(self, failure_threshold=5, recovery_timeout=30):
         self.state = State.CLOSED
-        self.failure_count = 0
-        self.failure_threshold = failure_threshold
-        self.recovery_timeout = recovery_timeout
-        self.half_open_max = half_open_max
-        self.half_open_count = 0
-        self.last_failure_time = None
+        self.failures = 0
+        self.threshold = failure_threshold
+        self.timeout = recovery_timeout
+        self.retry_at = 0
+        self.generation = 0
+        self.lock = Lock()
 
     def call(self, fn):
-        if self.state == State.OPEN:
-            if time.time() - self.last_failure_time > self.recovery_timeout:
-                self.state = State.HALF_OPEN
-                self.half_open_count = 0
-            else:
-                raise CircuitOpenError("circuit is open -- not calling downstream")
-
-        if self.state == State.HALF_OPEN and self.half_open_count >= self.half_open_max:
-            raise CircuitOpenError("half-open probe limit reached")
+        with self.lock:
+            if self.state == State.OPEN and monotonic() >= self.retry_at:
+                self.state = State.HALF_OPEN  # Reserve the single recovery probe.
+            elif self.state != State.CLOSED:
+                raise CircuitOpenError("downstream unavailable")
+            generation = self.generation
 
         try:
             result = fn()
-            self._on_success()
-            return result
-        except Exception as e:
-            self._on_failure()
-            raise e
-
-    def _on_success(self):
-        if self.state == State.HALF_OPEN:
-            self.state = State.CLOSED
-            self.failure_count = 0
-        self.failure_count = 0
-
-    def _on_failure(self):
-        self.failure_count += 1
-        self.last_failure_time = time.time()
-        if self.state == State.HALF_OPEN or self.failure_count >= self.failure_threshold:
-            self.state = State.OPEN
+        except Exception:
+            with self.lock:
+                if self.generation == generation:
+                    self.failures += 1
+                    if self.state == State.HALF_OPEN or self.failures >= self.threshold:
+                        self.state = State.OPEN
+                        self.retry_at = monotonic() + self.timeout
+                        self.generation += 1
+            raise
+        with self.lock:
+            if self.generation == generation:
+                self.state = State.CLOSED
+                self.failures = 0
+        return result
 ```
 
 **Fallback strategies** when the circuit is open:
