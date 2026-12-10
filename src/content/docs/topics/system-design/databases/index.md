@@ -8,11 +8,11 @@ created: 2026-05-06
 updated: 2026-05-06
 ---
 
-Databases are almost always the bottleneck in a growing system. Understanding how they scale, and when they stop scaling, is the foundation of [system design](../).
+An order lookup and a payment touch the same database in different ways. A replica can serve past orders while the primary accepts payments. Splitting writes across machines raises another question: which rows have to change together? Both decisions start with the access patterns in your [system design](../).
 
 ## SQL vs NoSQL
 
-The choice is not "old vs new" or "better vs worse." It is a trade-off between structure and flexibility, between relational integrity and horizontal scalability.
+An order with several line items benefits from joins and transactions. A session lookup by token needs one value for one key. Write down those operations before choosing a storage model.
 
 ### SQL (relational)
 
@@ -25,15 +25,15 @@ The choice is not "old vs new" or "better vs worse." It is a trade-off between s
 
 ### NoSQL
 
-NoSQL is not one thing. There are five distinct models:
+Different NoSQL stores organize data around different retrieval patterns. These five models also overlap with relational systems that offer specialized indexes or extensions.
 
 | Model | Examples | Best for |
 | --- | --- | --- |
-| Document | MongoDB, Firestore | JSON-like objects with varying shapes; user profiles, product catalogs |
-| Key-value | Redis, DynamoDB | Fast single-key lookups; sessions, caches, feature flags |
-| Wide-column | Cassandra, HBase | Time-series, write-heavy, append-mostly; IoT, logs, metrics |
-| Graph | Neo4j, Amazon Neptune | Relationships as first-class data; social [graphs](../../cs/data-structures/graphs/), recommendation engines |
-| Time-series | InfluxDB, TimescaleDB | Ordered numeric measurements; monitoring, telemetry |
+| Document | MongoDB, Firestore | User profiles and product records with different sets of fields |
+| Key-value | Redis, DynamoDB | Fetching a session, cached response, or feature flag by key |
+| Wide-column | Cassandra, HBase | Appending logs, sensor readings, or metrics within a partition |
+| Graph | Neo4j, Amazon Neptune | Traversing relationships in social [graphs](../../cs/data-structures/graphs/) or recommendation engines |
+| Time-series | InfluxDB, TimescaleDB | Looking up monitoring and telemetry measurements by time range |
 
 NoSQL databases often sacrifice:
 - Multi-item transactions (eventual consistency instead of ACID)
@@ -47,7 +47,7 @@ In return, they offer:
 
 ## Read replicas
 
-A **read replica** is a copy of the primary database that receives a continuous stream of changes and can serve read queries. The primary handles writes; replicas handle reads.
+A **read replica** receives a stream of changes from the primary. The primary accepts writes. The application can send some reads to a replica to reduce demand on the primary.
 
 ```
 Writer sends here:
@@ -95,7 +95,7 @@ print(f"User {user_id} lives on shard {shard}")
 
 **Cross-shard queries**: a query that joins users and orders becomes complex if users are on shard A and orders are on shard B. Most systems denormalize data (duplicate it) to avoid cross-shard joins.
 
-**Resharding**: if you start with 4 shards and need 8, you must move half the data. Naive modulo hashing means almost all data moves. **Consistent hashing** solves this by minimizing the data moved when nodes are added or removed. See the [Consistent Hashing](../consistent-hashing/) page.
+**Resharding**: with uniformly hashed keys, doubling from four shards to eight using modulo assignment moves about half the keys. Other changes to the divisor can move nearly all of them. Consistent hashing limits movement to the ranges reassigned to new nodes. See the [Consistent Hashing](../consistent-hashing/) page.
 
 **Hot shards**: if one shard key (e.g. a celebrity user) generates far more traffic than others, that shard becomes a bottleneck. Mitigations include splitting the hot key (suffix random salt) or routing hot traffic to a dedicated cache.
 
@@ -129,7 +129,7 @@ Rules of thumb:
 - Composite indexes (col_a, col_b) satisfy queries on col_a alone or on (col_a, col_b) but not on col_b alone.
 - Monitor slow query logs. Missing indexes are almost always the first performance problem.
 
-**Too many indexes**: each index takes storage and slows writes. A table with 15 indexes will have very slow INSERTs. Audit and drop unused indexes.
+**Index maintenance**: an insert creates an entry in each applicable index. Check which queries use an index before accepting the additional storage and write cost.
 
 ## Connection pooling
 

@@ -6,13 +6,11 @@ tags: [ios, swift, case-study, screen]
 canonical: https://waggertron.github.io/tech-learning/posts/2026-07-20-screenroom-product-content-model/
 ---
 
-A viewer selects a title, starts playback, leaves, and returns to the correct position. The catalog may refresh while playback continues. The first useful result is a stable playback session and a recoverable return to the selected catalog item.
-
-This is a design brief and project assignment. It does not describe a completed application.
+A viewer pauses a film, comes back later, and finds the catalog in a different order. Design ScreenRoom so that the remote can take them back to that film and playback resumes where their profile left off.
 
 ## One useful vertical slice
 
-Use a local catalog and one known media fixture. Implement selection, loading, playing, paused, failed, and ended states, plus a stored resume position. Defer subscriptions, downloaded media, account linking, and recommendation services until that lifecycle works.
+Use a local catalog with one playable video. Track the selection and the player’s loading, playing, paused, failed, and ended states. Save the viewer’s position. Subscriptions, downloads, account linking, and recommendations can wait until the viewer can leave and return reliably.
 
 ## Model the durable state
 
@@ -26,15 +24,15 @@ selected -> loading -> playing -> paused -> playing -> ended
                 +-> failed <-+-> interrupted
 ```
 
-The player belongs to a stable session coordinator. A catalog cell only emits selection. Progress is keyed by profile and title, not by the index of a shelf row. Access is a separate decision that can change while a title remains in the catalog.
+Keep the player in a session that outlives an individual catalog cell. The cell reports which title the viewer chose. Save progress by profile ID and title ID so moving a film to another shelf leaves its resume point intact. Check access separately because a title can remain visible after permission to play it expires.
 
 ## Compare the main alternatives
 
-Begin with system playback controls unless the product requires custom behavior they cannot supply. A custom overlay adds focus, subtitles, accessibility, interruption, and command-routing obligations. Store progress on meaningful events and a bounded interval; writing on every frame adds unnecessary work without improving recovery proportionally.
+Start with system playback controls. Before adding a custom overlay, identify the interaction it supplies and test how it handles focus, subtitles, accessibility, interruptions, and remote commands. Save progress on pause and at regular intervals during playback. Choose the interval by deciding how much viewing a person could reasonably repeat after a crash.
 
 ## Walk through a failure
 
-When a stream stalls, keep the selected title and last confirmed position. Distinguish buffering from an unrecoverable failure and provide a retry path. When a shelf refresh removes the focused item, choose a nearby valid focus destination. When an account or profile changes, reconcile access and progress rather than reuse the previous profile's state.
+If playback stalls, keep the title and its last saved position while the stream buffers. Offer a retry if playback fails. If a catalog update removes the focused item, move focus to a nearby item the viewer can select. After a profile switch, check the new profile’s access and load its own resume point.
 
 ## Acceptance scenarios
 
@@ -43,16 +41,13 @@ When a stream stalls, keep the selected title and last confirmed position. Disti
 3. Simulate stall, failure, retry, and interruption without losing selected identity.
 4. Navigate with a remote and subtitles enabled, then verify an accessible return to the catalog.
 
-A deterministic model test can prove transition and identity rules. The platform adapter then needs its own interface, permission, interruption, and integration checks. Keep evidence tied to the actual target and destination rather than treating a design review as an executed feature.
-
 ## Implementation boundary
 
-No ScreenRoom app target, service integration, account transaction, or hardware journey is supplied by this brief. Use the [Field Notes capstone](../2026-07-19-swiftui-field-notes-capstone/) for the implemented notebook path. Build this assignment only when its distinct user task justifies the extra platform and validation cost.
+ScreenRoom is a playback design assignment using a local video. For a runnable SwiftUI example of saving state between launches, see the [Field Notes capstone](../2026-07-19-swiftui-field-notes-capstone/).
 
 ## References
 
-- [AVKit](https://developer.apple.com/documentation/avkit) documents the central framework boundary for this assignment.
-- [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/) provides platform interaction and accessibility guidance.
+Start with the playback controls in [AVKit](https://developer.apple.com/documentation/avkit). For focus and remote interaction, see Apple’s [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/).
 
 ## Related topics
 

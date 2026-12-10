@@ -7,17 +7,15 @@ crosspost: [devto, linkedin]
 canonical: https://waggertron.github.io/tech-learning/posts/2026-07-13-big-ball-of-mud/
 ---
 
-A Big Ball of Mud is a system whose structure is governed by accumulated expediency. Business concepts no longer have clear homes. Data crosses boundaries without contracts. A small change can force edits in unrelated areas, and nobody can predict the full effect with confidence.
+Changing a refund rule takes edits in checkout, billing, and the nightly reporting job. Each contains a slightly different version of the same decision, and nobody knows which one handles a partial refund. That’s what a Big Ball of Mud feels like to someone trying to change it.
 
-Brian Foote and Joseph Yoder named the pattern in 1997. Their paper did not treat it as a story about careless programmers. It asked a harder question: if this architecture is so common, what forces make it useful?
-
-That question still matters. Teams rarely choose a Big Ball of Mud. They choose a deadline, preserve a working behavior, copy an existing shortcut, or avoid touching code they cannot safely test. Each choice can be locally rational. The mud appears when those choices compound without a mechanism that restores structure.
+Brian Foote and Joseph Yoder named the pattern in 1997. Part of their explanation is how reasonable each shortcut looks at the time. Copying the checkout rule into a report gets the report out on Friday. The cost turns up months later, when the rule changes and someone has to find every copy.
 
 ## A monolith is not a Big Ball of Mud
 
 A monolith is one deployment unit. It can still contain explicit modules, owned data, stable interfaces, fast tests, and one-way dependencies. A distributed system can be mud spread across a network if every service shares a database, releases require synchronized coordination, and one request crosses six teams.
 
-The useful test is not "How many services do we have?" It is this:
+Ask someone who recently changed the refund rule how they would answer this question.
 
 > Can one team understand, test, change, and release one business capability without unpredictable changes elsewhere?
 
@@ -326,19 +324,7 @@ This procedure does not freeze the architecture. It lets the architecture evolve
 
 ## The deeper lesson
 
-The Big Ball of Mud persists because it is adaptive in the short term. It accepts uncertain requirements, scarce time, uneven skill, and existing behavior. Any alternative that ignores those forces will lose to it.
-
-The answer is not more design ceremony. It is a system of counterweights:
-
-- Small changes counter speculative design.
-- Characterization tests counter unknown behavior.
-- Explicit ownership counters shared responsibility.
-- Enforced boundaries counter accidental coupling.
-- Incremental replacement counters rewrite risk.
-- Production measures counter architecture by opinion.
-- Deletion counters permanent transition states.
-
-Architecture stays healthy when the cheapest ordinary change also moves the system in an acceptable direction. When doing the right thing requires heroics, the process is already producing tomorrow's mud.
+The next change to the refund rule is a chance to pull one copy out of circulation. Capture what the report does today in a test, have it call the rule that checkout owns, and delete the old calculation once the results agree. The next engineer changing refunds has one fewer place to look.
 
 ## References
 

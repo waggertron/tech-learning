@@ -7,11 +7,9 @@ crosspost: [linkedin]
 canonical: https://waggertron.github.io/tech-learning/posts/2026-07-31-nltk-spacy-support-ticket-triage/
 ---
 
-LLMs changed NLP, but they did not make every text problem a generation problem.
+“I upgraded to Pro yesterday and got charged twice.” A support team can route that ticket to billing and tag the plan as Pro before anyone writes a reply. A message like “my account looks wrong” gives the team much less to go on.
 
-Support-ticket triage is a good example. A team does not need a model to write poetry about a billing issue. It needs to route the ticket, extract the product and plan, catch high-risk cases, measure accuracy, and decide when a human or LLM should handle the ambiguous part.
-
-The useful architecture is layered:
+Those two tickets belong in the same test set. Use NLTK to inspect the examples, spaCy to extract details such as plan names, and a classifier to predict the queue. Send uncertain cases for review and measure which tickets the classifier misroutes.
 
 ```
 Tickets
@@ -29,8 +27,6 @@ TF-IDF classifier baseline
 LLM only for ambiguous review or response drafting
 ```
 
-NLTK and spaCy are not competitors in this workflow. NLTK helps you understand the corpus. spaCy turns that understanding into a repeatable pipeline.
-
 ## The case study
 
 Imagine a SaaS company with 5,000 labeled support tickets across these categories:
@@ -47,8 +43,6 @@ The team wants a first triage system with three requirements:
 - Route obvious tickets automatically.
 - Extract entities such as plan names, product areas, error codes, money, and dates.
 - Send uncertain or sensitive tickets to a human or LLM review step.
-
-Calling an LLM for every ticket hides the baseline, costs more, and makes it harder to know whether the system actually understands the ticket distribution.
 
 ## Step 1: use NLTK to inspect the corpus
 
@@ -283,7 +277,7 @@ Keep the LLM behind structured inputs and outputs. Pass the extracted entities, 
 
 ## Why this beats an LLM-only design
 
-An LLM-only design can work for demos. It is weaker as the first production baseline.
+To compare the two designs, give them the same held-out tickets. Track the cost per correctly routed ticket and check recall separately for sensitive queues. A missed account takeover can matter more than a dozen billing questions sent to the wrong desk.
 
 | Concern | Layered NLP design | LLM-only design |
 | --- | --- | --- |
@@ -293,7 +287,7 @@ An LLM-only design can work for demos. It is weaker as the first production base
 | Measurement | Standard train-test evaluation | Requires a separate eval harness |
 | Safety | Sensitive routes can be hard-coded | Every boundary needs prompt and schema discipline |
 
-The strong version is not anti-LLM. It is anti-mystery. Classical NLP gives you the visible baseline. spaCy gives you structured extraction. scikit-learn gives you measurable routing. The LLM handles the cases where meaning is still unresolved.
+When the billing ticket lands in the wrong queue, inspect the extracted plan, the predicted label, and the score that let it through. Those observations tell you whether to change an extraction rule, add training examples, or send similar scores to review.
 
 ## Implementation checklist
 

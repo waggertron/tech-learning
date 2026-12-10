@@ -8,9 +8,7 @@ canonical: https://waggertron.github.io/tech-learning/posts/2026-11-19-reliable-
 
 A user asks to delete their account in thirty days. An indexed timestamp and a scheduled SQL delete can handle the first version. Then the account acquires a billing customer, stored files, and a CRM contact. The database delete becomes the last step of a workflow that can fail halfway through.
 
-The hard case is not a provider returning an error. It is a provider completing its deletion just before our worker crashes without recording success. Another worker must continue without knowing whether the previous request took effect.
-
-Start with the deadline, add durable progress when external effects appear, and add a broker only when delivery and scaling need it. The [PostgreSQL specimen](#run-the-database-specimen) exercises the database boundary. It does not call Stripe, S3, a CRM, or SQS.
+Suppose the CRM deletes the contact and our worker crashes before it can record the result. When another worker picks up the request, what can it safely repeat? The [PostgreSQL example](#run-the-database-specimen) lets you try the database steps locally. Calls to external providers are covered separately.
 
 ## Define what the thirty-day promise means
 

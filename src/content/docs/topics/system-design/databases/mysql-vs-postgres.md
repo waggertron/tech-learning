@@ -8,13 +8,13 @@ created: 2026-05-21
 updated: 2026-05-21
 ---
 
-Both are relational databases. Both support ACID transactions. The differences live in storage engine architecture, MVCC implementation, index types, and extension ecosystems. Pick based on workload, not hype.
+An email lookup can use a B-tree in either database. InnoDB follows the matching entry to a primary key. PostgreSQL follows it to a location in the table. That difference matters when a query needs columns the index does not contain.
 
 ## Storage engines
 
 ### MySQL / InnoDB
 
-InnoDB is the default and only serious storage engine in MySQL. Data lives in `.ibd` files (tablespace files, one per table by default).
+MySQL uses InnoDB by default. With file-per-table tablespaces, each table has its own `.ibd` file.
 
 The primary key is a **clustered index**: the B+tree leaf nodes contain the actual row data. Secondary indexes store the primary key as their row locator. A secondary index lookup therefore requires two B+tree traversals: secondary index to primary key, then primary key to the actual row.
 
@@ -54,7 +54,7 @@ All index types share this same heap-pointer model, which is why PostgreSQL can 
 
 ## MVCC implementation
 
-This is the most significant mechanical difference between the two databases.
+A transaction may still need the price it read before another transaction updated a product. InnoDB and PostgreSQL keep that older version in different places.
 
 ### MySQL / InnoDB undo log
 
@@ -97,7 +97,7 @@ The two logs are kept in sync via an internal two-phase commit. MySQL also uses 
 
 PostgreSQL uses a single WAL for both crash recovery and replication. WAL segments are 16 MB files stored in `pg_wal/`. An LSN (Log Sequence Number) tracks the current position. Streaming replication ships WAL segments (or individual WAL records) to standbys in real time.
 
-The single-log design is simpler to reason about than MySQL's dual-log approach.
+A PostgreSQL standby replays the same WAL records that the primary would use for crash recovery.
 
 ## Index types
 
@@ -120,7 +120,7 @@ GIN indexes on `jsonb` columns make document-style queries fast without switchin
 - **FULLTEXT**: dedicated full-text search index with `MATCH ... AGAINST` syntax.
 - **Spatial (R-tree)**: geometry columns via the spatial extension.
 
-PostgreSQL's index variety makes it significantly more flexible for non-standard query patterns.
+The predicate determines which index helps. A query that tests whether a JSON document contains a key has different needs from a scan over a month of time-ordered measurements.
 
 ## JSON support
 
@@ -175,7 +175,7 @@ MySQL has plugins, but no comparable ecosystem. If the workload requires geospat
 
 ### MySQL binlog replication
 
-MySQL replication is binlog-based. The primary writes to the binlog; replicas read and replay it. Three formats:
+MySQL replicas read and replay the primary’s binary log. Its three logging formats record different information.
 
 - **Statement**: replays the original SQL. Smaller log. Non-deterministic functions (`NOW()`, `UUID()`) can produce different results on replicas.
 - **Row**: logs actual before/after row images. Deterministic. Larger log.

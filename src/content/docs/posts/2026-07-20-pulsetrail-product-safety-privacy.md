@@ -6,13 +6,11 @@ tags: [ios, swift, case-study, pulse]
 canonical: https://waggertron.github.io/tech-learning/posts/2026-07-20-pulsetrail-product-safety-privacy/
 ---
 
-A walker wants a recoverable record of an outdoor session even when the phone and watch are disconnected. The product is a recording aid. It is not emergency equipment, a navigation guarantee, or a clinical measurement system.
-
-This is a design brief and project assignment. It does not describe a completed application.
+A walker finishes a session on their watch while their phone is out of range. Design a recorder that can recover that walk and show which intervals it captured. Emergency response, navigation, and clinical measurement fall outside the assignment.
 
 ## One useful vertical slice
 
-Record a start, pause, resume, and finish sequence with a stable session ID. Store a small sequence of timestamped samples locally and display an honest gap when capture is unavailable. Prove recovery before adding maps, achievements, cloud sharing, or continuous cross-device control.
+Give each session a stable ID. Record start, pause, resume, and finish events along with timestamped samples on the device. Show gaps for intervals when recording was unavailable. Recover one interrupted session before adding maps, achievements, cloud sharing, or control from a second device.
 
 ## Model the durable state
 
@@ -25,21 +23,21 @@ Session(id, ownerDevice, status, lastSequence)
     +-> Sample(sessionID, sequence, time, value, unit, provenance)
 ```
 
-One device owns the session's transitions. The other may send commands, but delayed commands carry identity and sequence information. Keep raw samples distinguishable from derived distance or pace. Missing data is a gap, not a measured zero.
+Choose one device to accept changes to a session. Commands from the other device carry a session ID and sequence number so the owner can recognize a delayed pause or a repeated finish. Keep raw samples alongside their source and unit. Calculate distance or pace only for the intervals the samples support.
 
 ## Compare the main alternatives
 
-Phone-owned recording simplifies the authority model but may not satisfy a watch-only activity. Watch-owned recording supports independence at the cost of transfer and battery testing. Choose one first. Batch transfer can reduce coordination frequency; it does not remove the need to reconcile duplicates and missing ranges.
+If the phone owns the session, decide how a walker would record a trip with only the watch. Giving the watch ownership supports that trip and makes battery life and later transfer part of the design. Sending samples in batches reduces the number of transfers. The receiver still has to find gaps and recognize a batch it already saved.
 
 ## Budget energy across the session
 
-Sample collection, UI redraw, local persistence, and radio transfer do not need the same frequency. Compare frequent display updates with a slower glanceable presentation, and compare individual sample transfers with bounded batches. Preserve the checkpoint and required recording fidelity first; reducing energy by silently dropping required samples changes the product contract.
+Collecting a sample, updating the display, saving a checkpoint, and sending a batch can each run on a different schedule. Try a less frequent display refresh or a larger transfer batch while keeping the same sample requirements. After an interruption, check how much of the session survived.
 
-Measure a fixed-duration outdoor session with named phone/watch hardware, battery state, OS, sampling policy, transfer cadence, and interruption sequence. A replay test proves recovery rules but cannot establish real radio or battery cost.
+Compare runs of the same duration outdoors. Record the phone and watch models, OS versions, starting battery levels, sampling intervals, transfer schedules, and when you interrupt the connection. Use replay tests for the recovery logic and the physical devices for energy and radio measurements.
 
 ## Walk through a failure
 
-Replay an interrupted session with samples 1-20 saved and 21-25 unacknowledged. Restart from the durable sequence, reconcile transferred ranges, and keep the same session ID. Denied health or location access leaves the product in a clearly limited mode. Do not claim complete route coverage when the sensors could not produce it.
+Suppose samples 1 through 20 are saved and the watch has sent 21 through 25 without receiving an acknowledgement. On restart, use the same session ID and compare the stored ranges before resending. If the walker revokes health or location access, explain which measurements have stopped and show the resulting gap.
 
 ## Acceptance scenarios
 
@@ -47,18 +45,15 @@ Replay an interrupted session with samples 1-20 saved and 21-25 unacknowledged. 
 2. Transfer the same sample range twice and retain one logical sequence.
 3. Restart after interruption and display the recorded interval plus any gap.
 4. Verify consent revocation and deletion policy before collecting additional samples.
-5. On a physical phone/watch pair, run the same outdoor recording with connected and delayed-transfer conditions; record battery change, gaps, checkpoint recovery, and sampling/transfer settings.
-
-A deterministic model test can prove transition and identity rules. The platform adapter then needs its own interface, permission, interruption, and integration checks. Keep evidence tied to the actual target and destination rather than treating a design review as an executed feature.
+5. On a physical phone/watch pair, run the same outdoor recording with connected and delayed-transfer conditions. Record battery change, gaps, checkpoint recovery, and sampling/transfer settings.
 
 ## Implementation boundary
 
-No PulseTrail app target, service integration, account transaction, or hardware journey is supplied by this brief. Use the [Field Notes capstone](../2026-07-19-swiftui-field-notes-capstone/) for the implemented notebook path. Build this assignment only when its distinct user task justifies the extra platform and validation cost.
+PulseTrail is a recording assignment for a phone and watch. For a runnable example of saving and reopening local records, see the [Field Notes capstone](../2026-07-19-swiftui-field-notes-capstone/).
 
 ## References
 
-- [HealthKit](https://developer.apple.com/documentation/healthkit) documents the central framework boundary for this assignment.
-- [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/) provides platform interaction and accessibility guidance.
+See [HealthKit](https://developer.apple.com/documentation/healthkit) for health data access and Apple’s [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/) for watch interactions.
 
 ## Related topics
 

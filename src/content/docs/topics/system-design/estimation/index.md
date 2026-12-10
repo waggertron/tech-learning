@@ -8,15 +8,15 @@ created: 2026-05-06
 updated: 2026-05-06
 ---
 
-Back-of-envelope estimation is the skill of producing useful approximations quickly with minimal information. In a [system design](../) interview, it tells you whether you need 1 database or 10, whether bandwidth is your bottleneck or storage, and whether a naive design will fall over at the stated scale.
+A million daily users who each read twenty messages generate twenty million reads per day. Spread evenly over 24 hours, that is about 230 reads per second. If most users arrive in the same hour, the service needs a very different peak rate. In [system design](../), even a rough calculation can reveal which assumption matters most.
 
-You do not need exact numbers. You need to be within an order of magnitude and to draw the right architectural conclusions from the result.
+Keep the units beside each number. Dividing requests per day by seconds per day yields a rate. Multiplying that rate by bytes per response yields bandwidth.
 
 ## Latency numbers every engineer should know
 
-Originally from Jeff Dean (Google Fellow). Memorize the relative ratios; exact values shift as hardware improves.
+Jeff Dean’s latency estimates show the relative cost of memory, storage, and network operations. The absolute timings depend on the hardware. The comparison column uses a one-nanosecond L1 reference as its baseline.
 
-| Operation | Latency | Relative to RAM |
+| Operation | Latency | Relative to L1 |
 | --- | --- | --- |
 | L1 cache reference | 1 ns | 1x |
 | L2 cache reference | 4 ns | 4x |
@@ -126,7 +126,7 @@ servers = math.ceil(peak_qps / rps_per_server)
 - 300M DAU
 - Average user views 20 tweets/day, sends 0.1 tweets/day
 - Average tweet: 300 bytes text + 50% include a photo (3 MB) + 10% include video (30 MB)
-- Retain tweet data indefinitely; media for 5 years
+- Retain tweet data indefinitely and media for 5 years
 
 **QPS:**
 ```
@@ -160,9 +160,9 @@ Videos (10% of tweets, 5 min avg = 150 MB compressed):
 ```
 
 **Architectural conclusions:**
-- 200:1 read/write ratio: aggressive caching is the primary strategy; pre-computed feeds (fanout on write) for most users
+- At 200 reads per write, caching precomputed feeds can absorb repeat reads for most users.
 - 207K read QPS: needs a CDN + Redis feed cache fleet
-- 902 PB media: object storage (S3) with lifecycle tiering to cold storage; CDN in front for frequently accessed media
+- Place the 902 PB of media in object storage such as S3. Tier older objects to cold storage and serve popular objects through a CDN.
 
 ## Worked example 2: YouTube
 
@@ -170,7 +170,7 @@ Videos (10% of tweets, 5 min avg = 150 MB compressed):
 - 2B logged-in users, 500M DAU
 - 500 hours of video uploaded every minute
 - 1B hours of video watched per day
-- 1080p video: 2 GB/hour source; transcoded to 5 resolutions avg 0.5 GB/hour each
+- Each uploaded hour contains 2 GB of 1080p source video and produces five renditions averaging 0.5 GB each.
 
 **Upload QPS:**
 ```
@@ -186,9 +186,9 @@ Upload bandwidth:
 Per uploaded hour, store source + 5 resolutions:
   2 GB + (5 * 0.5 GB) = 4.5 GB per uploaded hour
 
-Daily: 500 hours/min * 60 min * 4.5 GB = 135,000 GB/day = 135 TB/day
-Annual: 135 TB * 365 = ~49 PB/year
-5-year: ~247 PB
+Daily: 500 uploaded hours/min * 1,440 min/day * 4.5 GB/uploaded hour = 3.24 PB/day
+Annual: 3.24 PB/day * 365 days = 1,182.6 PB
+5-year: about 5.91 EB at a constant upload rate
 ```
 
 **Watch QPS:**
@@ -202,17 +202,17 @@ At 4 Mbps average stream:
 
 **Architectural conclusions:**
 - 133 Gbps ingest: dedicated ingest fleet, pre-signed S3 upload URLs from client
-- Transcoding: GPU fleet (NVENC) for real-time transcoding; Kafka pipeline
-- 247 PB storage: object storage with tiered pricing (hot/warm/cold); lifecycle rules
-- 166 Tbps delivery: multi-CDN; Netflix Open Connect equivalent; edge caching of popular segments approaches 100% hit rate
+- Send transcoding jobs through a Kafka pipeline to a fleet of GPU workers with hardware encoders such as NVENC.
+- At 5.91 EB over five years, use lifecycle rules to move older objects between hot, warm, and cold storage.
+- At 166 Tbps of delivery, distribute popular segments through CDN edge caches. Measure the hit rate to size the traffic that still reaches the origin.
 
 ## Worked example 3: WhatsApp
 
 **Assumptions:**
 - 2B users, 1B DAU
-- Each DAU sends 40 messages/day; 50% include media
-- Message text: 100 bytes; media attachment: 500 KB average
-- Store messages 30 days; media 90 days
+- Each daily active user sends 40 messages per day, half with media attached.
+- The average text message is 100 bytes and the average media attachment is 500 KB.
+- Retain messages for 30 days and media for 90 days.
 
 **Write QPS:**
 ```
@@ -241,10 +241,10 @@ If each message is delivered to 1.5 recipients on average:
 ```
 
 **Architectural conclusions:**
-- 926K write QPS: cannot use a relational DB. Cassandra (LSM-tree, write-optimized, horizontally scalable) is the canonical choice; WhatsApp uses Erlang/Mnesia; Signal uses a PostgreSQL-based store
-- 10 PB/day media: media is stored in object storage (separate from messages); CDN for delivery
-- 900 PB media retention: lifecycle tiering to cold storage after 30 days; only 30-day active media in hot tier
-- Connection management: 1B concurrent WebSocket connections is impossible on a single server fleet; shard by user ID range, ~1M connections per server, 1000 servers for 1B users
+- At 926,000 peak writes per second, size each partition for the measured message-write rate. Cassandra is one option for spreading append-heavy writes across nodes.
+- Store the 10 PB of daily media uploads in object storage and deliver downloads through a CDN.
+- With 900 PB of retained media, one policy is to keep the most recent 30 days hot and move the rest to cold storage.
+- If all 1 billion users connect at once, a hypothetical capacity of 1 million connections per server gives a starting estimate of 1,000 servers before headroom. Use the measured concurrent population and per-server capacity to size a deployment.
 
 ## Common estimation mistakes
 
@@ -256,9 +256,9 @@ If each message is delivered to 1.5 recipients on average:
 
 **Underestimating media.** Text is cheap. Images, audio, and video dominate storage costs by orders of magnitude. Always calculate text and media separately.
 
-**Not stating assumptions.** An estimate with no stated assumptions is wrong. State each assumption. Interviewers will correct you if they disagree, which is the point.
+**Not stating assumptions.** Record the active traffic window, expected peak, and average payload beside the estimate. Someone reviewing the design can then replace an input and recalculate the result.
 
-**Getting stuck on precision.** "Is it 3 servers or 4?" does not matter. "Is it 3 servers or 300?" does. Estimation rounds to the nearest order of magnitude.
+**Getting stuck on precision.** If plausible inputs yield anywhere from three to three hundred servers, measure the input driving that spread. A narrower estimate can wait until it changes a design decision.
 
 ## Quick reference: seconds per time unit
 

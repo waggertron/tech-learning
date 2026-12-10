@@ -7,13 +7,9 @@ crosspost: [linkedin]
 canonical: https://waggertron.github.io/tech-learning/posts/2026-07-23-agentic-systems-need-ontologies/
 ---
 
-Frank Coyle's AI Engineer talk makes a useful architectural point: an agent that can loop and call tools needs a map of the world, not just a longer system prompt.
+A support agent proposes a refund. Its tool call contains a valid order ID and a valid customer ID, but the order belongs to someone else. Checking the types of those two fields would let the call through. Checking who placed the order catches the mistake.
 
-The short version is this: probabilistic reasoning is good at proposing moves. Formal domain structure is good at rejecting moves that do not make sense. Reliable agentic systems need both.
-
-An ontology is the part that names the domain: the entity types, relationships, properties, and constraints that the system agrees are real. For a support agent, that might mean `Customer`, `Order`, `Refund`, `Ticket`, `owns`, `placed`, `refunds`, `assignedTo`, and rules such as "one refund belongs to exactly one order" or "a closed ticket cannot be assigned to a deleted user."
-
-That sounds academic until the model can act. Once an LLM can issue refunds, query records, assign tasks, send emails, or coordinate subagents, vague natural-language guidance is not enough. The system needs a layer that can say: this tool call has the right JSON shape, but it violates the domain.
+Frank Coyle’s AI Engineer talk describes how an ontology can represent relationships like these. For a support team, that model might say that a customer places an order and each refund belongs to one order. A tool can then check a proposed refund against the records before it moves any money.
 
 ## The plain definition
 
@@ -355,18 +351,7 @@ The first version can be small. A dictionary of entity types and a handful of va
 
 ## What to remember
 
-Prompting is instruction. Ontology is structure.
-
-A prompt can ask an agent to be careful. An ontology can say which entities exist, which relationships are allowed, and which actions violate the domain before a side effect happens.
-
-The point is not to replace LLM reasoning with symbolic logic. The point is to put each part where it is strongest:
-
-- Let the model interpret messy requests, propose plans, and explain tradeoffs.
-- Let schemas check object shape.
-- Let ontologies check domain meaning.
-- Let humans own the rules that would hurt if they were wrong.
-
-That is the useful lesson from Coyle's talk. Agentic systems do not need bigger prompts as much as they need better maps.
+For the refund tool, a useful test takes two real-looking orders owned by different customers. Give the agent the ID of one order and the customer ID from the other. Both fields pass the schema check. The tool should reject the combination before it calls the payment provider. That test tells you whether the ownership rule actually governs refunds.
 
 ## References
 

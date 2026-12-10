@@ -8,9 +8,7 @@ canonical: https://waggertron.github.io/tech-learning/posts/2026-10-26-monolith-
 
 A store takes 20 seconds to finish checkout because it waits for a confirmation email. The team wants to split its application into microservices. Where should it start?
 
-Notifications looks promising. Inventory also looks tempting because orders, payments, and stock are tightly connected. But those connections represent different requirements. Email can arrive after a purchase. Reserving the last ticket cannot wait until after we promise it to two customers.
-
-That difference determines how difficult each extraction will be.
+A customer can receive the email a minute after checkout. Two customers buying the last ticket need to know who got it before either sees a confirmation. Moving email out of checkout removes a wait. Moving inventory out changes how the store makes that promise.
 
 ## Start with the problem the split will solve
 

@@ -6,19 +6,13 @@ tags: [codex, ai-agents, developer-workflows, automation, software-engineering]
 canonical: https://waggertron.github.io/tech-learning/posts/2026-08-25-creating-codex-skills-engineering-workflows/
 ---
 
-A good Codex skill preserves a successful way of working. It does not try to replace engineering judgment with a long prompt.
+When CI fails, the most useful instructions are often the ones a new teammate would have to ask for. Which job has the original error? What command reproduces it locally? Which failures require a maintainer? If the team has answered those questions several times, its last successful repair is a good starting point for a Codex skill.
 
-Consider a team that regularly fixes CI failures. The useful knowledge is not "be good at CI." It is concrete: where to find job logs, which failure classes are safe to repair automatically, which command reproduces the failure, what evidence a fix needs, and when to stop for a human decision. That is a repeatable workflow with repository-specific context. It is a strong skill target.
-
-"Build the best possible feature" is not. The request has no stable procedure, no fixed evidence source, and no reliable finish condition. A skill would mostly repeat general advice the model already knows.
-
-OpenAI describes skills as reusable instructions, resources, and scripts for work you repeat. The practical test is tighter: create a skill when it gives an agent non-obvious context or a repeatable procedure that changes the result. [OpenAI's Codex skills use case](https://learn.chatgpt.com/use-cases/reusable-codex-skills) frames the same idea around preserving working chats, review rules, test commands, release checklists, design conventions, and repository scripts.
+A skill can keep those instructions alongside the scripts and resources they depend on. [OpenAI’s examples of reusable Codex skills](https://learn.chatgpt.com/use-cases/reusable-codex-skills)
 
 ## Start with a proven workflow
 
-Do not begin with a folder. Begin with evidence that a workflow works.
-
-Useful starting material includes a merged pull request, a runbook, a successful incident response, an accepted review comment, a release checklist, or a sequence of commands that repeatedly produces trustworthy results. Those artifacts answer questions that a blank skill cannot:
+Pick a repair that another engineer could repeat. Open the merged pull request, the job log, and the commands that confirmed the fix. Use those records to answer these questions.
 
 - What triggers the workflow?
 - What inputs and tools does it need?
@@ -27,7 +21,7 @@ Useful starting material includes a merged pull request, a runbook, a successful
 - What evidence proves completion?
 - Which conditions require escalation rather than continued automation?
 
-For example, a team may have resolved several failures in the same CI system. The working examples show that the agent needs to read the failed job, classify the error, reproduce it locally when possible, make the smallest repair, rerun the focused check, and report any blocked external dependency. That sequence is much more valuable than a generic instruction to fix CI.
+For a failed integration test, the finish condition might be a passing run of that test against the same database version CI uses. If the runner never reached the test because its database was unavailable, send the job log to whoever owns the runner.
 
 ## Decide whether a skill is the right tool
 

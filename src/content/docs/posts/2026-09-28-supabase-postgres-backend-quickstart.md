@@ -7,11 +7,9 @@ crosspost: [devto, linkedin]
 canonical: https://waggertron.github.io/tech-learning/posts/2026-09-28-supabase-postgres-backend-quickstart/
 ---
 
-A notes app sounds small until every note needs an owner. Now it needs accounts, sign-in, persistent storage, an API, and a rule that stops one user from reading another user's notes. Add attachments and live updates, and the infrastructure starts to outweigh the feature.
+Sign in to a notes app as a second user. What happens if you request the first user’s note by ID? Hiding it in the interface is easy. The database also needs a rule that restricts access to its owner.
 
-Supabase packages much of that infrastructure around PostgreSQL. You define the data model and access rules, then call its services from your application. The payoff is less plumbing between an idea and a working product. The tradeoff is that database design and authorization become application development skills from the beginning.
-
-The quick start below builds that private notes app. It runs locally, uses real Supabase Auth and PostgreSQL, and supports creating, reading, editing, and deleting notes. No cloud account is required.
+In this quick start you’ll build a local notes app with Supabase Auth and PostgreSQL. Signed-in users can create, read, edit, and delete their own notes. You can try the whole flow without a cloud account.
 
 ## What problem does Supabase solve?
 

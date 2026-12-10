@@ -6,13 +6,11 @@ tags: [ios, swift, case-study, space]
 canonical: https://waggertron.github.io/tech-learning/posts/2026-07-20-spaceplanner-product-comfort-spatial-design/
 ---
 
-A person places a small set of furniture objects to compare a room arrangement. Spatial presentation is useful only if scale and manipulation improve that decision. A window-based list and numeric controls remain viable ways to inspect and change the arrangement.
-
-This is a design brief and project assignment. It does not describe a completed application.
+Would a table fit better against the wall if you turned it sideways? Design a room planner that lets someone try the change, judge its scale, and undo it. Someone using a window and numeric controls should be able to make the same edits.
 
 ## One useful vertical slice
 
-Use one room and a small fixed asset set. Support select, move, rotate, undo, save, and reopen. Begin in a bounded presentation. Defer shared live editing, arbitrary asset ingestion, physics simulation, and whole-home scanning.
+Start with one room, its dimensions, and a few pieces of furniture. Let the user select, move, rotate, undo, save, and reopen an arrangement in a bounded view. Leave shared editing, arbitrary asset imports, physics, and scanning an entire home for later.
 
 ## Model the durable state
 
@@ -25,15 +23,15 @@ select -> preview transform -> validate -> commit command
               +-> cancel                     +-> undo
 ```
 
-Domain placements are values. Rendered entities project those values and send edit intent back. A command stores enough prior state to reverse an accepted edit. Asset loading and tracking quality are separate from the project model.
+Save each piece’s ID, position, and orientation in the project. A drag previews the proposed position until the user commits it. Keep the previous values with the edit so Undo can restore them exactly. The project should still know where a chair belongs if its model fails to load.
 
 ## Compare the main alternatives
 
-A window can serve editing and inspection without immersive complexity. A volume may support useful spatial comparison. Immersion requires a stronger reason and a clear exit. Compare snapping rules against actual room dimensions, and keep a numeric edit alternative when direct manipulation is imprecise or inaccessible.
+A window gives the user a list and precise numeric controls. Try a volume when seeing the furniture together at scale would help someone choose between two layouts. Check snapping against the room’s real dimensions. If you propose an immersive view, describe the decision it improves and give the user a clear way to leave.
 
 ## Walk through a failure
 
-If tracking quality drops while a transform is previewed, stop committing uncertain positions and preserve the last accepted placement. Asset load failure shows the affected item and retains the project. If persistence fails, keep the edit session and a visible recovery action. Do not replace a user's arrangement with default furniture to hide an error.
+If tracking drops halfway through a move, discard the uncertain preview and show the last committed placement. If an asset fails to load, identify the missing piece and retain its saved position. If saving fails, keep the current edits on screen and let the user retry.
 
 ## Acceptance scenarios
 
@@ -42,16 +40,13 @@ If tracking quality drops while a transform is previewed, stop committing uncert
 3. Save and reopen with one missing asset while preserving all placement records.
 4. Complete equivalent edits without direct spatial gestures, then assess comfort on physical hardware.
 
-A deterministic model test can prove transition and identity rules. The platform adapter then needs its own interface, permission, interruption, and integration checks. Keep evidence tied to the actual target and destination rather than treating a design review as an executed feature.
-
 ## Implementation boundary
 
-No SpacePlanner app target, service integration, account transaction, or hardware journey is supplied by this brief. Use the [Field Notes capstone](../2026-07-19-swiftui-field-notes-capstone/) for the implemented notebook path. Build this assignment only when its distinct user task justifies the extra platform and validation cost.
+SpacePlanner is a spatial design assignment. Undo and save behavior can be tested with placement records alone. Assess reach, comfort, and the exit controls on hardware. The [Field Notes capstone](../2026-07-19-swiftui-field-notes-capstone/) provides a working example of saving local edits.
 
 ## References
 
-- [RealityKit](https://developer.apple.com/documentation/realitykit) documents the central framework boundary for this assignment.
-- [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/) provides platform interaction and accessibility guidance.
+See [RealityKit](https://developer.apple.com/documentation/realitykit) for rendering furniture and Apple’s [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/) for spatial interaction and comfort.
 
 ## Related topics
 

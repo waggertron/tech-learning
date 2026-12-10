@@ -9,11 +9,9 @@ canonical: https://waggertron.github.io/tech-learning/posts/2026-04-24-rest-api-
 
 ## What REST is, and isn't
 
-**REST** (Representational State Transfer) is a style Roy Fielding defined in his 2000 PhD thesis describing HTTP's core constraints. A true REST API is stateless, cacheable, layered, uniform in interface, and exposes hypermedia (HATEOAS) for driving the client state machine.
+Roy Fielding described **Representational State Transfer** in his 2000 dissertation on networked systems. One constraint is that a client can discover available actions from links in a response. An HTTP API whose clients learn every endpoint from documentation can still use other REST conventions.
 
-Approximately **0% of production APIs** pass all those tests. What people ship is usually "REST-ish", HTTP + JSON + verbs-on-resources. That's fine. The value of the REST style is the *direction*, resources, uniform interface, statelessness, not perfect adherence to Fielding's thesis.
-
-This post is about REST as practiced, with the bits of theory that still pay off.
+Consider a clinic scheduling API. A visit has its own URL, and the client can tell from the HTTP method whether a request reads a visit or creates one.
 
 ## The mental model
 

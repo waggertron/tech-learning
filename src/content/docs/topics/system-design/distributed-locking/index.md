@@ -8,13 +8,13 @@ created: 2026-05-06
 updated: 2026-05-06
 ---
 
-A distributed lock prevents multiple processes across different servers from simultaneously accessing a shared resource. The need arises constantly: only one worker should process a given job, only one instance should run a scheduled task, only one request should update a record while holding the lock.
+Two workers pick up the same scheduled job. A lock service can grant one worker permission to run it and tell the other to wait. If the first worker crashes, someone else needs a way to take over.
 
-The hard part: in a distributed system, clocks are skewed, networks are unreliable, and processes can pause at any moment (garbage collection, OS scheduling). A lock that appears held might have been released due to a timeout before the holder has finished its work.
+A lease gives that permission an expiry time. A worker paused by garbage collection can wake up after expiry and send a write just as its replacement starts work. The storage system then sees two writers even though the lock service granted only one current lease.
 
 ## The core problem
 
-A mutex (mutual exclusion lock) in a single process is straightforward -- it uses shared memory and the OS scheduler. A distributed lock must work across processes on different machines with no shared memory. The lock state lives in an external system.
+Threads in one process can coordinate through a mutex in shared memory. Processes on different machines need somewhere they can both observe and update ownership, such as a Redis key or a ZooKeeper node.
 
 Requirements for a correct distributed lock:
 1. **Mutual exclusion**: only one client holds the lock at a time
@@ -84,15 +84,15 @@ t=32: Process A resumes, still thinks it holds the lock
       Both A and B are now "holding" the lock simultaneously
 ```
 
-This is not hypothetical. A Java GC pause can last 5-30 seconds. An OS scheduling delay can pause a process for seconds. The lock holder cannot guarantee it will complete before the TTL expires.
+A runtime pause or scheduling delay can outlast the remaining lease. Once the worker resumes, its local state still reflects the earlier grant.
 
-**For efficiency locks** (where the occasional concurrent access causes a minor problem -- duplicate notification, double send of a non-critical message), this is acceptable.
+**Efficiency locks** limit duplicate work. If two workers rebuild the same cached report and both produce the same result, overlapping execution costs CPU time.
 
-**For correctness locks** (where concurrent access causes data corruption, double billing, or safety violations), this is not acceptable. See the fencing token section below.
+**Correctness locks** protect operations where overlapping writes can lose data or bill someone twice. The resource receiving a write needs a way to reject a stale holder.
 
 ## Redlock: multi-node Redis locking
 
-To survive a single Redis node failure, Martin Kleppmann and others proposed using multiple Redis nodes. Redlock acquires the lock on a majority of N independent Redis nodes (typically N=5):
+Redlock uses multiple independent Redis nodes so that losing one node need not stop all lock acquisition. A client attempts to acquire a majority, typically three of five nodes, within the lease window:
 
 ```python
 import time

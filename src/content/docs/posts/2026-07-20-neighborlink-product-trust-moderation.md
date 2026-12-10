@@ -6,13 +6,11 @@ tags: [ios, swift, case-study, neighbor]
 canonical: https://waggertron.github.io/tech-learning/posts/2026-07-20-neighborlink-product-trust-moderation/
 ---
 
-A neighbor lists an item, another person asks a question, and both can report or block unsafe contact. Trust behavior belongs in the first release because listing, identity, chat, and moderation affect one another.
-
-This is a design brief and project assignment. It does not describe a completed application.
+A neighbor sending a message about a used bicycle loses their connection just after tapping Send. While the phone is offline, the seller blocks them. Design the listing and conversation together so a retry respects the block.
 
 ## One useful vertical slice
 
-Build one listing draft, authenticated creation against a local service contract, a conversation attached to that listing, and report/block actions. Keep payment, discovery ranking, public location precision, and broad media support outside the first slice.
+Let a signed-in neighbor draft and publish a text listing through a local service, start a conversation about it, report a problem, and block contact. Payments, ranked discovery, precise public locations, and media uploads can wait.
 
 ## Model the durable state
 
@@ -27,7 +25,7 @@ message: draft -> queued -> acknowledged
                     +-> retry  +-> visible
 ```
 
-The service authorizes every listing and conversation operation using the current account. A client route, hidden button, or cached participant list cannot establish authority. A block affects message and notification behavior as well as the visible profile.
+Have the service check the current account on every listing and conversation request. A cached participant list can be stale by the time a message arrives. Decide what a block does to open conversations, queued messages, and notifications, then apply those rules at the service.
 
 ## Moderate an explicit report
 
@@ -37,15 +35,15 @@ submitted -> triaged -> decided -> notified
                           +-> appealed -> reviewed -> upheld or revised
 ```
 
-A moderation decision records the report ID, subject, outcome, reason, acting role, and timestamp. Keep the original decision in an append-only audit history when a later appeal revises it. Expose only the explanation appropriate to the affected person, not private reporter details or internal review material. Blocking protects the immediate interaction; moderation resolves the broader listing/account policy.
+Blocking stops contact according to the account’s rules. Reporting asks a moderator to decide what happens to the listing or account. Record the report, its subject, the decision, the reason, who made it, and when. An appeal adds another decision to that history. Tell affected users the outcome while keeping the reporter’s details and private review notes out of the response.
 
 ## Compare the main alternatives
 
-A server-backed write simplifies shared authority but must fail visibly when offline. An outbox improves continuity when the product can tolerate queued work. It requires stable client IDs, replay policy, and reconciliation. Start with text messages before uploads so the retry contract is clear.
+For the simplest version, send text directly to the service and tell the sender when the network is unavailable. For offline sending, save the message in an outbox with its original account and a stable client ID. The sender should be able to see whether a message is still waiting or the service has acknowledged it.
 
 ## Walk through a failure
 
-A message may be accepted just before connectivity disappears. Replay the same client ID and reconcile its server sequence instead of creating a second message. If the sender loses access before replay, retain a visible failure without leaking the protected conversation. Recheck a push/deep-link destination against current account and block state.
+If the service accepted the message before the connection dropped, replaying its ID should recover the original acknowledgement and sequence number. If access has since changed, show a failure without displaying protected conversation details. Apply the same current-account and block checks when someone opens an old notification.
 
 ## Acceptance scenarios
 
@@ -55,16 +53,13 @@ A message may be accepted just before connectivity disappears. Replay the same c
 4. Restore an expired or deleted listing route into a recoverable state.
 5. Submit a report, record a reasoned decision, appeal it, and revise the outcome while preserving the original actor/reason history and reporter privacy.
 
-A deterministic model test can prove transition and identity rules. The platform adapter then needs its own interface, permission, interruption, and integration checks. Keep evidence tied to the actual target and destination rather than treating a design review as an executed feature.
-
 ## Implementation boundary
 
-No NeighborLink app target, service integration, account transaction, or hardware journey is supplied by this brief. Use the [Field Notes capstone](../2026-07-19-swiftui-field-notes-capstone/) for the implemented notebook path. Build this assignment only when its distinct user task justifies the extra platform and validation cost.
+NeighborLink is a design assignment with a local service contract. The [Field Notes capstone](../2026-07-19-swiftui-field-notes-capstone/) provides a runnable example of local persistence for the draft and outbox work.
 
 ## References
 
-- [User Notifications](https://developer.apple.com/documentation/usernotifications) documents the central framework boundary for this assignment.
-- [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/) provides platform interaction and accessibility guidance.
+See [User Notifications](https://developer.apple.com/documentation/usernotifications) for notification delivery and Apple’s [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/) for the reporting and blocking controls.
 
 ## Related topics
 

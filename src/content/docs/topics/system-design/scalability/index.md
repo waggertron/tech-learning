@@ -8,13 +8,13 @@ created: 2026-05-06
 updated: 2026-05-06
 ---
 
-Scalability is the ability of a system to handle more load by adding resources. The word sounds simple but hides real complexity: not every kind of load increases together, not every resource is easy to add, and adding resources often introduces new failure modes.
+A checkout service can run twice as many application servers and still confirm the same number of orders per second. If requests spend most of their time waiting for one database writer, extra application capacity only sends more work to its queue.
 
 ## Vertical vs horizontal scaling
 
-**Vertical scaling** (scale up): replace a server with a bigger one. More CPU cores, more RAM, faster storage. Simple operationally, no code changes, but hits a hard ceiling (the largest available machine) and creates a single point of failure.
+**Vertical scaling** gives one server more CPU, memory, or storage throughput. A larger machine can buy capacity without changing how requests are routed. Its maximum size and the effect of losing that machine still matter.
 
-**Horizontal scaling** (scale out): add more servers and distribute load across them. No ceiling in theory, high availability through redundancy, but requires that your application can actually run on multiple machines simultaneously.
+**Horizontal scaling** distributes requests across more servers. The gain depends on how much work each server can complete independently and how much still passes through shared resources.
 
 ```
 Vertical                        Horizontal
@@ -30,7 +30,7 @@ Most large systems start vertical (it's simpler), then move to horizontal once t
 
 ## Stateless design is a prerequisite for horizontal scaling
 
-If each server stores session state locally (in memory or on disk), you cannot route a request to any server. It must go to the same one that handled the previous request. This is called **sticky sessions** and it kills your ability to scale out freely.
+If a server keeps a shopping cart in local memory, another server cannot retrieve it on the next request. **Sticky sessions** route a returning shopper to the original server. Removing that server then requires moving or recovering the cart.
 
 The solution is to externalize all state:
 
@@ -38,7 +38,7 @@ The solution is to externalize all state:
 - **File uploads** go into object storage (S3, GCS).
 - **Database state** goes into a shared database, not a local SQLite file.
 
-A server that holds no local state can be added, removed, or replaced at any time without affecting running requests. This is the key property that makes auto-scaling possible.
+When session state is shared, the load balancer can direct new requests to any healthy instance. Before removing an instance, drain its active requests so callers can finish.
 
 ```python
 # Stateful: tied to one server
@@ -73,7 +73,7 @@ X: Horizontal duplication (run N copies of the same thing)
 - **Y axis**: split the application by function. The users service, orders service, and search service each scale independently based on their own load profile.
 - **Z axis**: partition data. Route user 1-10M to shard A and user 10M-20M to shard B. Each shard handles a subset of the data.
 
-Most teams start at X, grow into Y (microservices) as teams and load grow, and add Z when a single database or service can no longer hold all the data.
+Replicating a web server handles more of the same request. Splitting off search isolates a specific workload. Partitioning by customer spreads a growing dataset. A system can use any combination of the three axes.
 
 ## Read vs write bottlenecks
 
@@ -83,7 +83,7 @@ Most web applications read far more than they write (typical ratios are 10:1 to 
 
 **Writes are harder**: every write must go through the primary database node. You can shard to split writes across multiple primaries, but this adds complexity (distributed transactions, cross-shard queries, resharding).
 
-The practical implication: before adding write capacity, always ask whether a cache can absorb the reads so the database is not the bottleneck in the first place.
+Measure which operations keep the primary busy. Caching repeated reads can free capacity for writes. When writes already dominate, investigate their cost and partitioning options.
 
 ## Auto-scaling
 
@@ -98,7 +98,7 @@ For write-heavy databases, auto-scaling is harder. You cannot just spin up a new
 
 ## Common bottlenecks in order
 
-As traffic grows, the bottleneck tends to migrate in a predictable sequence:
+During a load test, increase arrivals and look for the first growing queue. Its location narrows the possible fixes:
 
 1. **Single server**: CPU or memory saturated. Fix: scale up, then out.
 2. **Database reads**: most of the traffic is read. Fix: add a cache layer (Redis, Memcached), then read replicas.
